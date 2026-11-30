@@ -1,0 +1,13 @@
+.gradle/
+build/
+app/build/
+local.properties
+*.keystore
+*.jks
+*.dpapi
+*.jpg
+*.jpeg
+.idea/
+*.iml
+montar.sh
+montar_release.ps1
