@@ -40,7 +40,7 @@ class MainActivity : Activity() {
     private lateinit var prefs: Prefs
     private val h = Handler(Looper.getMainLooper())
     private var nightNow = true
-    private var photoStamp = 0L
+    private var photoStamp = ""
 
     private lateinit var tvTime: TextView
     private lateinit var tvStTime: TextView
@@ -56,6 +56,23 @@ class MainActivity : Activity() {
     private lateinit var tvAvg: TextView
     private lateinit var route: RouteView
     private lateinit var ppIcon: IconView
+    private lateinit var tvSong: TextView
+    private lateinit var tvArtist: TextView
+
+    /** Avisos do módulo Bluetooth da central (nome da música, tocar e pausar). */
+    private val btReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                "com.bt.ACTION_AVRCP_MUSIC_ID3" -> {
+                    val t = i.getStringExtra("extra_avrcp_id3_title")?.trim().orEmpty()
+                    val a = i.getStringExtra("extra_avrcp_id3_artist")?.trim().orEmpty()
+                    if (t.isNotEmpty()) { tvSong.text = t; tvArtist.text = if (a.isNotEmpty()) a else "Bluetooth" }
+                }
+                "com.bt.ACTION_BT_MUSIC_PLAY" -> { playing = true; ppIcon.set("pause") }
+                "com.bt.ACTION_BT_MUSIC_PAUSE" -> { playing = false; ppIcon.set("play") }
+            }
+        }
+    }
     private var playing = false
     private val cards = ArrayList<View>()
 
@@ -82,7 +99,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         if (forwardToFactory(intent)) { finish(); return }
         prefs = Prefs(this)
-        photoStamp = Photo.stamp(this)
+        photoStamp = Photo.signature(this, prefs)
         pal = Palette.current(this)
         nightNow = pal.night
         immersive()
@@ -95,7 +112,11 @@ class MainActivity : Activity() {
         super.onResume()
         immersive()
         val fresh = Palette.current(this)
-        if (fresh != pal || Photo.stamp(this) != photoStamp) { recreate(); return }
+        if (fresh != pal || Photo.signature(this, prefs) != photoStamp) { recreate(); return }
+        registerReceiver(btReceiver, android.content.IntentFilter().apply {
+            addAction("com.bt.ACTION_AVRCP_MUSIC_ID3"); addAction("com.bt.ACTION_BT_MUSIC_PLAY"); addAction("com.bt.ACTION_BT_MUSIC_PAUSE")
+        })
+        sendBroadcast(Intent("com.nwd.ACTION_QUERY_A2DP_ID3"))
         Trip.listen(tripListener)
         h.post(ticker)
         updateTrip()
@@ -105,6 +126,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         Trip.unlisten(tripListener)
+        try { unregisterReceiver(btReceiver) } catch (_: Exception) { }
         h.removeCallbacks(ticker)
     }
 
@@ -202,7 +224,7 @@ class MainActivity : Activity() {
         val c = card()
         val photo = Photo.load(this)
         if (photo != null) {
-            val car = ImageView(this).apply { setImageBitmap(photo); scaleType = ImageView.ScaleType.CENTER_CROP }
+            val car = ImageView(this).apply { Photo.frame(this, photo, prefs) }
             c.addView(car, Ui.flp(MATCH, dp(206)))
         } else {
             // sem foto ainda: convite discreto para enviar pelo celular
@@ -261,8 +283,10 @@ class MainActivity : Activity() {
         top.addView(cover, Ui.lp(dp(96), dp(96)))
         val info = Ui.col(this)
         info.addView(Ui.label(this, "Música", pal))
-        info.addView(Ui.text(this, "Bluetooth", 24f, pal.text, Fonts.light), Ui.lp(WRAP, WRAP).apply { topMargin = dp(6) })
-        info.addView(Ui.text(this, "Toque para abrir o player", 14f, pal.muted), Ui.lp(WRAP, WRAP).apply { topMargin = dp(4) })
+        tvSong = Ui.text(this, "Bluetooth", 24f, pal.text, Fonts.light).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        tvArtist = Ui.text(this, "Toque para abrir o player", 14f, pal.muted).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        info.addView(tvSong, Ui.lp(MATCH, WRAP).apply { topMargin = dp(6) })
+        info.addView(tvArtist, Ui.lp(MATCH, WRAP).apply { topMargin = dp(4) })
         top.addView(info, Ui.lp(0, WRAP, 1f).apply { leftMargin = dp(18) })
         col.addView(top)
         col.addView(View(this), Ui.lp(1, 0, 1f))
@@ -380,7 +404,7 @@ class MainActivity : Activity() {
             Dock("Rádio", "radio", 0xFFFFB347, 0xFFE0602A) { Apps.open(this, Apps.RADIO, name = "Rádio") },
             Dock("Telefone", "phone", 0xFF4CD964, 0xFF1E9B4A) { Apps.open(this, Apps.PHONE, name = "Telefone") },
             Dock("Android Auto", "car", 0xFF5AA2FF, 0xFF2B4FD6) { Apps.open(this, Apps.ZLINK, name = "Android Auto") },
-            Dock("Câmera", "camera", 0xFF8E9BB0, 0xFF4A5568) { Apps.open(this, Apps.BACKCAR, name = "Câmera") },
+            Dock("Apps", "apps", 0xFF8E9BB0, 0xFF4A5568) { startActivity(Intent(this, AppsActivity::class.java)) },
             Dock("Ajustes", "settings", 0xFF6F7787, 0xFF2D323D) { startActivity(Intent(this, SettingsActivity::class.java)) },
         )
         for (it in items) {
@@ -427,8 +451,7 @@ class MainActivity : Activity() {
     private fun bootOverlay(root: FrameLayout): View {
         val o = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()); isClickable = true }
         val car = ImageView(this).apply {
-            Photo.load(this@MainActivity)?.let { setImageBitmap(it) }
-            scaleType = ImageView.ScaleType.CENTER_CROP
+            Photo.load(this@MainActivity)?.let { Photo.frame(this, it, prefs) }
             alpha = 0f; scaleX = 1.08f; scaleY = 1.08f
         }
         o.addView(car, Ui.flp(dp(704), dp(440), Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(30) })

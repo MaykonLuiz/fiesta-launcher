@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.net.wifi.ScanResult
 import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
@@ -243,6 +244,81 @@ class SettingsActivity : Activity() {
             confirm("Remover a foto do carro?", "O início volta a mostrar o convite para enviar uma foto.", "Remover") { Photo.remove(this); show("tela") }
         }, Ui.lp(WRAP, WRAP).apply { leftMargin = dp(8) })
         setting("Foto do carro", if (Photo.exists(this)) "Aparece no início e na entrada" else "Nenhuma foto ainda", photoBtns)
+        if (Photo.exists(this)) setting("Enquadramento da foto", "Arraste e aproxime para escolher o que aparece", button("Ajustar", false) { frameDialog() })
+
+        setting("Luz dos botões", "Cor das luzes dos botões da central", null)
+        val lights = Ui.row(this).apply { setPadding(0, 0, 0, dp(12)) }
+        for ((v, pair) in ButtonLight.COLORS) {
+            val on = prefs.buttonLight == v
+            val chip = Ui.row(this).apply {
+                background = Ui.round(if (on) pal.accentSoft() else pal.panel2, dp(999).toFloat(), dp(1), if (on) pal.accent else pal.line)
+                setPadding(dp(10), dp(8), dp(12), dp(8))
+                addView(View(context).apply {
+                    background = if (v == 8) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(0xFFE5484D.toInt(), 0xFF2FBF71.toInt(), 0xFF2F6FE0.toInt())).apply { cornerRadius = dp(999).toFloat() }
+                                 else Ui.round(pair.second, dp(999).toFloat(), dp(1), pal.line)
+                }, Ui.lp(dp(12), dp(12)).apply { rightMargin = dp(6) })
+                addView(Ui.text(context, pair.first, 12f, pal.text))
+                setOnClickListener {
+                    val ok = ButtonLight.set(context, v)
+                    prefs.buttonLight = v
+                    toast(if (ok) "Luz dos botões: ${pair.first}" else "A central não aceitou a cor. Use o ajuste de fábrica.")
+                    show("tela")
+                }
+            }
+            lights.addView(chip, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(6) })
+        }
+        pane.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(lights) })
+    }
+
+    // ---------- enquadramento da foto
+
+    private fun frameDialog() {
+        val bmp = Photo.load(this) ?: return
+        val d = Dialog(this)
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val box = Ui.col(this).apply { background = Ui.round(pal.panel, dp(20).toFloat(), dp(1), pal.line); setPadding(dp(24), dp(20), dp(24), dp(18)) }
+        box.addView(Ui.text(this, "Ajustar enquadramento", 20f, pal.text, Fonts.light))
+        box.addView(Ui.text(this, "Arraste a foto com o dedo. Use a barra para afastar ou aproximar.", 13f, pal.muted), Ui.lp(WRAP, WRAP).apply { topMargin = dp(4); bottomMargin = dp(12) })
+        var zoom = prefs.photoZoom; var cx = prefs.photoX; var cy = prefs.photoY
+        val frame = FrameLayout(this).apply { background = Ui.round(pal.ink, dp(14).toFloat()); clipToOutline = true }
+        val iv = android.widget.ImageView(this).apply { setImageBitmap(bmp); scaleType = android.widget.ImageView.ScaleType.MATRIX }
+        frame.addView(iv, Ui.flp(MATCH, MATCH))
+        fun redraw() { if (iv.width > 0) iv.imageMatrix = Photo.matrix(bmp.width, bmp.height, iv.width, iv.height, zoom, cx, cy) }
+        iv.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> redraw() }
+        var lx = 0f; var ly = 0f
+        iv.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> { lx = e.x; ly = e.y }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val s = maxOf(v.width.toFloat() / bmp.width, v.height.toFloat() / bmp.height) * zoom
+                    cx = (cx - (e.x - lx) / (bmp.width * s)).coerceIn(0f, 1f)
+                    cy = (cy - (e.y - ly) / (bmp.height * s)).coerceIn(0f, 1f)
+                    lx = e.x; ly = e.y; redraw()
+                }
+            }
+            true
+        }
+        box.addView(frame, Ui.lp(dp(512), dp(320)))
+        val zrow = Ui.row(this).apply { setPadding(0, dp(12), 0, 0) }
+        zrow.addView(Ui.text(this, "Zoom", 14f, pal.text), Ui.lp(dp(60), WRAP))
+        val bar = android.widget.SeekBar(this).apply {
+            max = 250; progress = ((zoom - 0.5f) * 100).toInt()
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: android.widget.SeekBar, p: Int, u: Boolean) { zoom = 0.5f + p / 100f; redraw() }
+                override fun onStartTrackingTouch(sb: android.widget.SeekBar) {}
+                override fun onStopTrackingTouch(sb: android.widget.SeekBar) {}
+            })
+        }
+        zrow.addView(bar, Ui.lp(0, WRAP, 1f))
+        box.addView(zrow)
+        val acts = Ui.row(this, Gravity.END or Gravity.CENTER_VERTICAL).apply { setPadding(0, dp(14), 0, 0) }
+        acts.addView(button("Centralizar", false) { zoom = 1f; cx = .5f; cy = .5f; bar.progress = 50; redraw() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(8) })
+        acts.addView(button("Cancelar", false) { d.dismiss() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(8) })
+        acts.addView(button("Salvar") { prefs.photoZoom = zoom; prefs.photoX = cx; prefs.photoY = cy; toast("Enquadramento salvo"); d.dismiss() })
+        box.addView(acts, Ui.lp(MATCH, WRAP))
+        d.setContentView(box, LinearLayout.LayoutParams(dp(560), WRAP))
+        d.window?.setBackgroundDrawable(ColorDrawable(0))
+        d.show()
     }
 
     // ---------- foto pelo celular
@@ -255,7 +331,7 @@ class SettingsActivity : Activity() {
         val status = Ui.text(this, "Aguardando a foto…", 14f, pal.muted)
         rx = PhotoReceiver(this) { ok, msg ->
             status.text = msg; status.setTextColor(if (ok) pal.accent else pal.muted)
-            if (ok) h.postDelayed({ d.dismiss() }, 1200)
+            if (ok) { prefs.photoZoom = 1f; prefs.photoX = .5f; prefs.photoY = .5f; h.postDelayed({ d.dismiss() }, 1200) }
         }
         val addr = rx.address()
         box.addView(Ui.text(this, "Trocar foto pelo celular", 22f, pal.text, Fonts.light))

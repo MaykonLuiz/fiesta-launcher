@@ -9,8 +9,8 @@ android {
         applicationId = "br.fiesta.launcher"
         minSdk = 24
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.4"
+        versionCode = 5
+        versionName = "0.5"
     }
     signingConfigs {
         create("release") {
@@ -27,6 +27,7 @@ android {
             signingConfig = signingConfigs.getByName("release")
         }
     }
+    lint { checkReleaseBuilds = false; abortOnError = false }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

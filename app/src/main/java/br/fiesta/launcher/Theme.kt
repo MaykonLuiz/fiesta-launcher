@@ -12,6 +12,11 @@ class Prefs(ctx: Context) {
     var accent: String get() = sp.getString("accent", "cruzeiro")!!; set(v) = sp.edit().putString("accent", v).apply()
     var bootAnim: Boolean get() = sp.getBoolean("boot", true); set(v) = sp.edit().putBoolean("boot", v).apply()
     /** true = botão Home leva para o layout de fábrica (o Fiesta só repassa). */
+    /** Enquadramento da foto: zoom (1 a 3) e centro (0 a 1). */
+    var photoZoom: Float get() = sp.getFloat("pz", 1f); set(v) = sp.edit().putFloat("pz", v).apply()
+    var photoX: Float get() = sp.getFloat("px", .5f); set(v) = sp.edit().putFloat("px", v).apply()
+    var photoY: Float get() = sp.getFloat("py", .5f); set(v) = sp.edit().putFloat("py", v).apply()
+    var buttonLight: Int get() = sp.getInt("btnLight", -1); set(v) = sp.edit().putInt("btnLight", v).apply()
     var factoryHome: Boolean get() = sp.getBoolean("factoryHome", false); set(v) = sp.edit().putBoolean("factoryHome", v).apply()
     var nav: String get() = sp.getString("nav", "maps")!!; set(v) = sp.edit().putString("nav", v).apply()
     var video: String get() = sp.getString("video", "newpipe")!!; set(v) = sp.edit().putString("video", v).apply()

@@ -20,6 +20,7 @@ object Photo {
 
     fun exists(ctx: Context) = file(ctx).exists()
     fun stamp(ctx: Context) = file(ctx).let { if (it.exists()) it.lastModified() else 0L }
+    fun signature(ctx: Context, p: Prefs) = "${stamp(ctx)}/${p.photoZoom}/${p.photoX}/${p.photoY}"
 
     fun load(ctx: Context): Bitmap? {
         val f = file(ctx)
@@ -31,6 +32,26 @@ object Photo {
     }
 
     fun remove(ctx: Context) { file(ctx).delete(); cache = null }
+
+    /** Calcula a matriz para mostrar a foto preenchendo a área, com zoom e centro escolhidos. */
+    fun matrix(bw: Int, bh: Int, vw: Int, vh: Int, zoom: Float, cx: Float, cy: Float): Matrix {
+        val s = maxOf(vw.toFloat() / bw, vh.toFloat() / bh) * zoom.coerceIn(0.5f, 3f)
+        val iw = bw * s; val ih = bh * s
+        var tx = vw / 2f - cx * iw; var ty = vh / 2f - cy * ih
+        // foto maior que a área: não deixa borda vazia; menor (afastada): fica centralizada
+        tx = if (iw >= vw) tx.coerceIn(vw - iw, 0f) else (vw - iw) / 2f
+        ty = if (ih >= vh) ty.coerceIn(vh - ih, 0f) else (vh - ih) / 2f
+        return Matrix().apply { postScale(s, s); postTranslate(tx, ty) }
+    }
+
+    /** Aplica o enquadramento salvo numa ImageView (recalcula quando o tamanho muda). */
+    fun frame(iv: android.widget.ImageView, bmp: Bitmap, p: Prefs) {
+        iv.setImageBitmap(bmp)
+        iv.scaleType = android.widget.ImageView.ScaleType.MATRIX
+        val apply = { if (iv.width > 0) iv.imageMatrix = matrix(bmp.width, bmp.height, iv.width, iv.height, p.photoZoom, p.photoX, p.photoY) }
+        iv.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> apply() }
+        apply()
+    }
 
     /** Recebe os bytes de uma imagem, confere que é imagem mesmo e salva em até 1600 px. */
     fun save(ctx: Context, bytes: ByteArray): Boolean {
