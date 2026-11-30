@@ -125,6 +125,14 @@ object RadioLink {
     fun autoStore() = cmd(6)
     fun savePreset(index: Int) = cmd(20) { it.writeByte(index.toByte()) }
 
+    /**
+     * Pede ao sistema da central (com.nwd.kernel) para trocar a fonte de som para o rádio, sem abrir a tela de fábrica.
+     * É o mesmo aviso que o rádio de fábrica usa (KernelUtils.requestChangeSourceDirect, SOURCE_RADIO = 4).
+     */
+    fun takeAudio(ctx: Context) {
+        try { ctx.sendBroadcast(Intent("com.nwd.action.ACTION_REQUEST_CHANGE_SOURCE").putExtra("extra_source_id", 4.toByte())) } catch (_: Throwable) { }
+    }
+
     fun isFm(f: Int) = f <= 0 || f >= 3000
     /** 9850 → "98,5"; 1000 → "1000". */
     fun number(f: Int): String = when {

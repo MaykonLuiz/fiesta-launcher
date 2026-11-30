@@ -76,6 +76,7 @@ class SettingsActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (section == "inicio" || section == "sistema") show(section)   // volta da tela de permissão / data e hora
         registerReceiver(receiver, IntentFilter().apply {
             addAction(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION); addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION)
             addAction(WifiManager.WIFI_STATE_CHANGED_ACTION); addAction(BluetoothDevice.ACTION_FOUND)
@@ -369,6 +370,11 @@ class SettingsActivity : Activity() {
             button("Abrir Maps", false) { Apps.open(this, Apps.MAPS, name = "Google Maps") })
         setting("App de vídeo", "NewPipe funciona no Android 7 e não tem propaganda",
             seg(listOf("newpipe" to "NewPipe", "youtube" to "YouTube"), prefs.video) { prefs.video = it; show("inicio") })
+        val mediaOk = MediaWatch.allowed(this)
+        setting("Música de outros apps no início",
+            if (mediaOk) "Ativado: o card Música mostra e controla o NewPipe, Spotify e outros"
+            else "Mostra no início o que toca no NewPipe/Spotify, com pausar e próxima. Ative \"Fiesta Launcher\" na lista que vai abrir.",
+            if (mediaOk) null else button("Permitir") { MediaWatch.openPermission(this) })
         setting("Temperatura da região", "Usa a posição aproximada (1 km) e precisa de internet",
             toggle(prefs.weather) { prefs.weather = it })
         setting("Play Store", "Para instalar apps quando precisar", button("Abrir", false) { Apps.open(this, Apps.PLAY, name = "Play Store") })
@@ -476,8 +482,19 @@ class SettingsActivity : Activity() {
         title("Bluetooth", "Aparelhos como adaptador OBD2 e fones. Para ligações e música do celular, use o pareamento do Telefone.")
         val a = bt
         if (a == null) { setting("Bluetooth", "Não encontrado nesta central", null); return }
-        setting("Bluetooth", if (a.isEnabled) "Ligado · ${a.name ?: "central"}" else "Desligado",
-            toggle(a.isEnabled) { on -> if (on) a.enable() else a.disable(); h.postDelayed({ if (section == "bt") show("bt") }, 1500) })
+        // Ligar demora uns segundos: "ligando" já conta como ligado, senão a chave volta e parece que precisa de 2 toques.
+        val st = a.state
+        val busy = st == BluetoothAdapter.STATE_TURNING_ON || st == BluetoothAdapter.STATE_TURNING_OFF
+        setting("Bluetooth", when (st) {
+                BluetoothAdapter.STATE_ON -> "Ligado · ${a.name ?: "central"}"
+                BluetoothAdapter.STATE_TURNING_ON -> "Ligando…"
+                BluetoothAdapter.STATE_TURNING_OFF -> "Desligando…"
+                else -> "Desligado"
+            },
+            toggle(st == BluetoothAdapter.STATE_ON || st == BluetoothAdapter.STATE_TURNING_ON) { on ->
+                if (busy) return@toggle
+                if (on) btEnable(a) else a.disable()
+            })
         setting("Celular para ligações", "Abre o pareamento do Telefone da central", button("Abrir", false) { Apps.open(this, Apps.PHONE, name = "Telefone") })
         if (!a.isEnabled) return
 
@@ -504,6 +521,13 @@ class SettingsActivity : Activity() {
         list.removeAllViews()
         if (found.isEmpty()) { list.addView(Ui.text(this, "Toque em Procurar para achar aparelhos.", 14f, pal.muted).apply { setPadding(0, dp(8), 0, dp(8)) }); return }
         for (d in found.values) deviceRow(list, d, "Toque para parear") { bt?.cancelDiscovery(); d.createBond(); toast("Pareando com ${d.name ?: d.address}") }
+    }
+
+    /** Liga o Bluetooth e, se a central ignorar o primeiro pedido, tenta de novo sozinho. */
+    private fun btEnable(a: BluetoothAdapter) {
+        a.enable()
+        h.postDelayed({ if (a.state == BluetoothAdapter.STATE_OFF) a.enable() }, 4000)
+        h.postDelayed({ if (section == "bt") show("bt") }, 8000)
     }
 
     /** Desfaz o pareamento (função interna do Android, acessada com cuidado). */
@@ -557,8 +581,8 @@ class SettingsActivity : Activity() {
         val free = mi.availMem / 1024.0 / 1024 / 1024
         setting("Memória", String.format("%.1f GB livres de %.0f GB", free, Math.ceil(mi.totalMem / 1024.0 / 1024 / 1024)).replace('.', ','),
             button("Liberar memória") {
-                listOf(Apps.PLAY, Apps.MAPS, Apps.SPOTIFY, Apps.YOUTUBE, Apps.NEWPIPE, "com.here.app.maps", Apps.WAZE).forEach { am.killBackgroundProcesses(it) }
-                h.postDelayed({ show("sistema") }, 800); toast("Apps em segundo plano fechados")
+                val mb = Apps.cleanMemory(this)
+                h.postDelayed({ show("sistema") }, 800); toast(if (mb > 0) "Apps fechados · $mb MB liberados" else "Apps em segundo plano fechados")
             })
         setting("Usar o Fiesta como tela inicial", "Desligue para o botão Home abrir o layout de fábrica. Para voltar, abra o app Fiesta Launcher.",
             toggle(!prefs.factoryHome) { on ->

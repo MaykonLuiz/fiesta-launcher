@@ -23,7 +23,7 @@ abstract class Screen : Activity() {
 
     private val h = android.os.Handler(android.os.Looper.getMainLooper())
     private val tick = object : Runnable {
-        override fun run() { clock.text = android.text.format.DateFormat.format("HH:mm", System.currentTimeMillis()); h.postDelayed(this, 15_000) }
+        override fun run() { Clock.tick(this@Screen); clock.text = android.text.format.DateFormat.format("HH:mm", Clock.now()); h.postDelayed(this, 15_000) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

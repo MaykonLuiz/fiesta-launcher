@@ -101,6 +101,17 @@
             </intent-filter>
         </receiver>
 
+        <!-- só para ler o que está tocando em outros apps (NewPipe, Spotify) e mostrar no início -->
+        <service
+            android:name=".MediaListener"
+            android:exported="true"
+            android:label="Fiesta Launcher · música no início"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="br.fiesta.launcher.arquivos"

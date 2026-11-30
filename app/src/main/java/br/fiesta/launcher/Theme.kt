@@ -17,6 +17,9 @@ class Prefs(ctx: Context) {
     var photoX: Float get() = sp.getFloat("px", .5f); set(v) = sp.edit().putFloat("px", v).apply()
     var photoY: Float get() = sp.getFloat("py", .5f); set(v) = sp.edit().putFloat("py", v).apply()
     var buttonLight: Int get() = sp.getInt("btnLight", -1); set(v) = sp.edit().putInt("btnLight", v).apply()
+    var buttonLightFixed: Boolean get() = sp.getBoolean("btnLightFix", false); set(v) = sp.edit().putBoolean("btnLightFix", v).apply()
+    /** Relógio: último horário visto (para perceber quando a central volta no tempo depois de perder a energia). */
+    var lastWall: Long get() = sp.getLong("lastWall", 0L); set(v) = sp.edit().putLong("lastWall", v).apply()
     var factoryHome: Boolean get() = sp.getBoolean("factoryHome", false); set(v) = sp.edit().putBoolean("factoryHome", v).apply()
     var nav: String get() = sp.getString("nav", "maps")!!; set(v) = sp.edit().putString("nav", v).apply()
     var video: String get() = sp.getString("video", "newpipe")!!; set(v) = sp.edit().putString("video", v).apply()

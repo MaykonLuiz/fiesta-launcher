@@ -68,7 +68,9 @@ class RadioActivity : Screen() {
         val ctr = Ui.row(this, Gravity.CENTER)
         ctr.addView(roundButton("prev", 54, pal.panel2, pal.text) { RadioLink.seek(false) })
         ctr.addView(stepButton("−") { RadioLink.step(false) }, Ui.lp(dp(54), dp(54)).apply { leftMargin = dp(14) })
-        val power = roundButton("radio", 66, pal.accent, pal.onAccent, 28) { wakeFactoryRadio(force = true) }
+        val power = roundButton("radio", 66, pal.accent, pal.onAccent, 28) { takeAudio(); toast("Som do rádio ativado") }
+        // segurar: último recurso, abre o rádio de fábrica de propósito
+        power.setOnLongClickListener { Apps.open(this, Apps.RADIO, name = "Rádio de fábrica"); true }
         ctr.addView(power, Ui.lp(dp(66), dp(66)).apply { leftMargin = dp(18); rightMargin = dp(18) })
         ctr.addView(stepButton("+") { RadioLink.step(true) }, Ui.lp(dp(54), dp(54)).apply { rightMargin = dp(14) })
         ctr.addView(roundButton("next", 54, pal.panel2, pal.text) { RadioLink.seek(true) })
@@ -105,26 +107,38 @@ class RadioActivity : Screen() {
         super.onResume()
         RadioLink.listen(listener)
         if (!RadioLink.connect(this)) tvStatus.text = "Serviço do rádio não encontrado"
-        wakeFactoryRadio(force = false)
+        resumed = true
+        // acabamos de voltar por cima da tela de fábrica: o som já é do rádio, não pede de novo (evita vai e volta)
+        if (android.os.SystemClock.uptimeMillis() - bouncedAt > 10_000) takeAudio()
         render()
     }
 
-    override fun onPause() { super.onPause(); RadioLink.unlisten(listener); h.removeCallbacksAndMessages(null) }
+    override fun onPause() { super.onPause(); resumed = false; RadioLink.unlisten(listener); h.removeCallbacksAndMessages(null) }
+
+    private var resumed = false
+    private var takenAt = 0L
+    private var bouncedAt = 0L
 
     /**
-     * Nesta central quem liga o chip e o som do rádio é o app de fábrica.
-     * Na primeira vez (ou pelo botão central) abrimos ele por um instante e voltamos para esta tela.
+     * Troca a fonte de som da central para o rádio direto pelo sistema (sem abrir o rádio de fábrica).
+     * Se mesmo assim o sistema abrir a tela de fábrica por cima, voltamos para esta tela na hora.
      */
-    private fun wakeFactoryRadio(force: Boolean) {
-        if (!force && warmed) return
-        if (!Apps.installed(this, Apps.RADIO)) { if (force) toast("Rádio de fábrica não encontrado"); return }
-        warmed = true
-        val i = packageManager.getLaunchIntentForPackage(Apps.RADIO) ?: return
-        try { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) { return }
-        h.postDelayed({
-            startActivity(Intent(this, RadioActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_NEW_TASK))
-            RadioLink.refresh()
-        }, 1400)
+    private fun takeAudio() {
+        takenAt = android.os.SystemClock.uptimeMillis()
+        RadioLink.takeAudio(this)
+        h.postDelayed({ RadioLink.refresh() }, 600)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // fomos cobertos logo depois de pedir o som: foi o sistema abrindo o rádio antigo, não o usuário
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - takenAt < 2000 && now - bouncedAt > 10_000 && !isFinishing) {
+            bouncedAt = now
+            h.postDelayed({
+                startActivity(Intent(this, RadioActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_NEW_TASK))
+            }, 300)
+        }
     }
 
     private fun render() {
@@ -171,8 +185,6 @@ class RadioActivity : Screen() {
             })
         }
     }
-
-    companion object { private var warmed = false }
 }
 
 /** Escala do dial com marcações e agulha; toque ou arraste para sintonizar. */

@@ -75,7 +75,8 @@ object Obd {
     @SuppressLint("MissingPermission")
     fun looksLikeObd(d: BluetoothDevice): Boolean {
         val n = (try { d.name } catch (_: Exception) { null }).orEmpty().uppercase()
-        return listOf("OBD", "ELM", "V-LINK", "VLINK", "VGATE", "KONNWEI", "SCAN", "CAN").any { n.contains(it) }
+        return listOf("OBD", "ELM", "V-LINK", "VLINK", "VGATE", "KONNWEI", "SCAN", "CAN", "ICAR", "VIECAR", "CARISTA", "VEEPEAK", "BAFX", "KW9", "327")
+            .any { n.contains(it) }
     }
 
     /** Liga sozinho no adaptador salvo (chamado ao abrir a tela inicial). */
@@ -105,15 +106,22 @@ object Obd {
     }
 
     // ------------------------------------------------------------------ laço principal
+    /**
+     * true enquanto a tela Carro está aberta (lê rápido). Fora dela lê devagar: o Bluetooth da central
+     * divide o rádio com o Wi-Fi do Android Auto sem fio, e tráfego constante pode picotar o som.
+     */
+    @Volatile var fast = false
+
     private fun run(dev: BluetoothDevice) {
         var wait = 4000L
+        var misses = 0
         while (wanted) {
             setStatus(State.CONNECTING, "Conectando em $deviceName…")
             val opened = open(dev)
             var carSilent = false
             if (opened) {
                 if (init()) {
-                    wait = 4000L
+                    wait = 4000L; misses = 0
                     setStatus(State.ON, "Conectado · ${protoName(protocol)}")
                     poll()
                 } else carSilent = true
@@ -121,6 +129,12 @@ object Obd {
             closeSocket()
             clearLive()
             if (!wanted) break
+            // Não fica tentando para sempre: cada tentativa ocupa o Bluetooth e atrapalha o Android Auto sem fio.
+            if (!opened && ++misses >= 3) {
+                wanted = false
+                setStatus(State.OFF, "Adaptador não encontrado. Se o celular estiver conectado nele (Car Scanner), desconecte: ele só aceita um aparelho por vez.")
+                break
+            }
             setStatus(State.CONNECTING, if (carSilent) "Adaptador ok, mas o carro não respondeu. Ignição ligada?" else "Adaptador não encontrado. Tentando de novo…")
             SystemClock.sleep(wait)
             wait = minOf(wait * 2, 30_000L)      // não fica martelando o Bluetooth
@@ -188,7 +202,7 @@ object Obd {
             if (ok) { fails = 0; lastUpdate = System.currentTimeMillis(); val s = speed; main.post { Trip.obdSpeed(s) } } else if (++fails >= 5) return
             emit()
             n++
-            SystemClock.sleep(150)
+            SystemClock.sleep(if (fast) 200 else 1000)
         }
     }
 

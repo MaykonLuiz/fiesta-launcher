@@ -71,6 +71,36 @@ object Apps {
         ComponentName(ctx, "br.fiesta.launcher.HomeAlias")
     ) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED
 
+    /**
+     * "Limpar": fecha os apps parados em segundo plano para a central ficar leve.
+     * Não mexe no sistema da central (NWD, Bluetooth, Android), no Android Auto, no teclado
+     * nem no app que está tocando. Música e vídeo tocando seguem (o Android não fecha quem está em uso).
+     * Devolve quantos MB foram liberados.
+     */
+    fun cleanMemory(ctx: Context): Long {
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val before = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.availMem
+        val keep = setOf(ctx.packageName, ZLINK, MediaWatch.pkg,
+            android.provider.Settings.Secure.getString(ctx.contentResolver, "default_input_method").orEmpty().substringBefore('/'))
+        val extra = setOf(PLAY, MAPS, YOUTUBE, WAZE, SPOTIFY, NEWPIPE, "com.android.chrome", "com.google.android.apps.photos",
+            "com.google.android.gm", "com.google.android.music", "com.google.android.videos", "com.google.android.apps.docs")
+        for (ai in ctx.packageManager.getInstalledApplications(0)) {
+            val p = ai.packageName
+            if (p in keep) continue
+            val user = ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0
+            if (!user && p !in extra) continue
+            try { am.killBackgroundProcesses(p) } catch (_: Exception) { }
+        }
+        val after = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.availMem
+        return maxOf(0L, (after - before) / 1024 / 1024)
+    }
+
+    fun freeMemoryText(ctx: Context): String {
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val mi = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        return String.format(java.util.Locale("pt", "BR"), "%.1f GB livres", mi.availMem / 1024.0 / 1024 / 1024)
+    }
+
     fun goHome(ctx: Context) {
         ctx.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }

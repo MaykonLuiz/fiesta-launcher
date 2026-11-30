@@ -107,12 +107,13 @@ class ObdActivity : Screen() {
     override fun onResume() {
         super.onResume()
         Obd.listen(listener)
+        Obd.fast = true
         if (Obd.state == Obd.State.OFF && Obd.savedAddress(this).isNotEmpty()) Obd.connect(this, Obd.savedAddress(this))
         render()
         if (Obd.state == Obd.State.OFF && Obd.savedAddress(this).isEmpty()) chooseAdapter()
     }
 
-    override fun onPause() { super.onPause(); Obd.unlisten(listener) }
+    override fun onPause() { super.onPause(); Obd.fast = false; Obd.unlisten(listener) }
 
     private fun render() {
         val st = Obd.state
@@ -255,7 +256,8 @@ class ObdActivity : Screen() {
         val d = Dialog(this); d.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val box = Ui.col(this).apply { background = Ui.round(pal.panel, dp(20).toFloat(), dp(1), pal.line); setPadding(dp(24), dp(20), dp(24), dp(18)) }
         box.addView(Ui.text(this, "Escolher o adaptador OBD2", 20f, pal.text, Fonts.light))
-        box.addView(Ui.text(this, "Ligue a ignição com o adaptador encaixado. Se pedir senha, normalmente é 1234 ou 0000.", 13f, pal.muted),
+        box.addView(Ui.text(this, "Ligue a ignição com o adaptador encaixado. Se pedir senha, normalmente é 1234 ou 0000.\n" +
+            "Importante: o adaptador só aceita UM aparelho por vez. Feche o Car Scanner (ou desligue o Bluetooth do celular) antes de procurar, senão ele não aparece para a central.", 13f, pal.muted),
             Ui.lp(MATCH, WRAP).apply { topMargin = dp(6) })
         val sc = ScrollView(this)
         pickerList = Ui.col(this)

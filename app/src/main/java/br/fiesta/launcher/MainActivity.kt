@@ -113,6 +113,8 @@ class MainActivity : Activity() {
         sendBroadcast(Intent("com.nwd.ACTION_LAUNCHER_CREATE"))
         BtLink.connect(this)
         Obd.autoConnect(this)
+        ButtonLight.restore(this)
+        Clock.check(this)
     }
 
     override fun onResume() {
@@ -120,7 +122,8 @@ class MainActivity : Activity() {
         immersive()
         val fresh = Palette.current(this)
         if (fresh != pal || Photo.signature(this, prefs) != photoStamp) { recreate(); return }
-        NowPlaying.listen(musicListener); NowPlaying.ask(this); renderMusic()
+        NowPlaying.listen(musicListener); NowPlaying.ask(this)
+        MediaWatch.start(this); MediaWatch.listen(musicListener); renderMusic()
         RadioLink.listen(radioListener); RadioLink.connect(this); renderRadio()
         Call.listen(callListener); renderCallBanner()
         registerReceiver(radioReceiver, android.content.IntentFilter("com.nwd.action.ACTION_SEND_RADIO_FREQUENCE_NEW"))
@@ -133,7 +136,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         Trip.unlisten(tripListener)
-        NowPlaying.unlisten(musicListener); RadioLink.unlisten(radioListener); Call.unlisten(callListener)
+        NowPlaying.unlisten(musicListener); MediaWatch.unlisten(musicListener); RadioLink.unlisten(radioListener); Call.unlisten(callListener)
         try { unregisterReceiver(radioReceiver) } catch (_: Exception) { }
         h.removeCallbacks(ticker)
     }
@@ -214,6 +217,25 @@ class MainActivity : Activity() {
             recreate()
         }
         bar.addView(mode, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(10) })
+        // Limpar: fecha apps parados em segundo plano (Android Auto e o que está tocando ficam)
+        val clean = Ui.row(this).apply {
+            background = Ui.round(pal.panel2, dp(999).toFloat(), dp(1), pal.line)
+            setPadding(dp(10), dp(5), dp(12), dp(5))
+        }
+        clean.addView(IconView(this, "chip", pal.muted), Ui.lp(dp(15), dp(15)).apply { rightMargin = dp(6) })
+        val cleanTxt = Ui.text(this, "Limpar", 13f, pal.muted, Fonts.regular)
+        clean.addView(cleanTxt)
+        clean.setOnClickListener {
+            cleanTxt.text = "Limpando…"
+            h.postDelayed({
+                val mb = Apps.cleanMemory(this)
+                cleanTxt.text = Apps.freeMemoryText(this)
+                android.widget.Toast.makeText(this, if (mb > 0) "Pronto · $mb MB liberados" else "Pronto · apps em segundo plano fechados", android.widget.Toast.LENGTH_SHORT).show()
+                h.postDelayed({ cleanTxt.text = "Limpar" }, 4000)
+            }, 50)
+        }
+        Ui.press(clean)
+        bar.addView(clean, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(14) })
         bar.addView(IconView(this, "bt", pal.muted), Ui.lp(dp(16), dp(16)).apply { rightMargin = dp(14) })
         bar.addView(IconView(this, "wifi", pal.muted), Ui.lp(dp(16), dp(16)).apply { rightMargin = dp(14) })
         tvStTime = Ui.text(this, "", 14f, pal.muted, Fonts.regular)
@@ -313,22 +335,28 @@ class MainActivity : Activity() {
             sources.addView(chip, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(6) })
         }
         bottom.addView(sources, Ui.lp(0, WRAP, 1f))
-        bottom.addView(ctrlButton("prev") { Apps.mediaKey(this, KeyEvent.KEYCODE_MEDIA_PREVIOUS) })
+        // Se um app (NewPipe, Spotify…) estiver tocando, os botões controlam ele; senão vão para o Bluetooth.
+        bottom.addView(ctrlButton("prev") { if (!(appMedia() && MediaWatch.prev())) Apps.mediaKey(this, KeyEvent.KEYCODE_MEDIA_PREVIOUS) })
         val pp = FrameLayout(this).apply { background = Ui.round(pal.accent, dp(999).toFloat()) }
         ppIcon = IconView(this, "play", pal.onAccent)
         pp.addView(ppIcon, Ui.flp(dp(22), dp(22), Gravity.CENTER))
         pp.setOnClickListener {
+            if (appMedia() && MediaWatch.playPause()) return@setOnClickListener
             NowPlaying.playing = !NowPlaying.playing; ppIcon.set(if (NowPlaying.playing) "pause" else "play")
             Apps.mediaKey(this, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
         }
         Ui.press(pp, 0.9f)
         bottom.addView(pp, Ui.lp(dp(48), dp(48)).apply { leftMargin = dp(6); rightMargin = dp(6) })
-        bottom.addView(ctrlButton("next") { Apps.mediaKey(this, KeyEvent.KEYCODE_MEDIA_NEXT) })
+        bottom.addView(ctrlButton("next") { if (!(appMedia() && MediaWatch.next())) Apps.mediaKey(this, KeyEvent.KEYCODE_MEDIA_NEXT) })
         col.addView(bottom)
         c.addView(col, Ui.flp(MATCH, MATCH))
-        c.setOnClickListener { open(MusicActivity::class.java) }
+        // tocar no card volta para onde está tocando (ex.: o vídeo no NewPipe)
+        c.setOnClickListener { if (!(appMedia() && MediaWatch.openApp(this))) open(MusicActivity::class.java) }
         return c
     }
+
+    /** O card mostra o app de mídia quando ele está tocando, ou quando o Bluetooth está parado. */
+    private fun appMedia() = MediaWatch.has && (MediaWatch.playing || !NowPlaying.playing)
 
     private fun ctrlButton(icon: String, action: () -> Unit): View {
         val f = FrameLayout(this)
@@ -449,7 +477,15 @@ class MainActivity : Activity() {
     private fun open(c: Class<*>) = startActivity(Intent(this, c))
 
     private fun renderMusic() {
+        if (appMedia()) {
+            tvSong.text = MediaWatch.title
+            val app = MediaWatch.appName(this)
+            tvArtist.text = listOf(MediaWatch.artist, app).filter { it.isNotBlank() }.joinToString(" · ")
+            ppIcon.set(if (MediaWatch.playing) "pause" else "play")
+            return
+        }
         if (NowPlaying.title.isNotEmpty()) { tvSong.text = NowPlaying.title; tvArtist.text = NowPlaying.artist.ifEmpty { "Bluetooth" } }
+        else { tvSong.text = "Bluetooth"; tvArtist.text = "Toque para abrir o player" }
         ppIcon.set(if (NowPlaying.playing) "pause" else "play")
     }
 
@@ -499,16 +535,30 @@ class MainActivity : Activity() {
     private val meses = arrayOf("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro")
 
     private fun tick() {
-        val c = Calendar.getInstance()
+        Clock.tick(this)
+        val c = Calendar.getInstance().apply { timeInMillis = Clock.now() }
         val hm = SimpleDateFormat("HH:mm", Locale.US).format(c.time)
         tvTime.text = SpannableString(hm).apply { setSpan(ForegroundColorSpan(pal.accent), 2, 3, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
         tvStTime.text = hm
         tvDate.text = "${dias[c.get(Calendar.DAY_OF_WEEK) - 1]}, ${c.get(Calendar.DAY_OF_MONTH)} de ${meses[c.get(Calendar.MONTH)]}"
-        tvGreet.text = "${greeting()}. Tudo pronto para sair."
+        if (Clock.suspect) {
+            tvGreet.text = "Hora pode estar errada · toque para acertar"
+            tvGreet.setTextColor(0xFFF5A524.toInt())
+            tvGreet.setOnClickListener { openDateSettings() }
+        } else {
+            tvGreet.text = "${greeting()}. Tudo pronto para sair."
+            tvGreet.setTextColor(pal.text)
+            tvGreet.setOnClickListener(null); tvGreet.isClickable = false
+        }
+    }
+
+    private fun openDateSettings() {
+        try { startActivity(Intent(android.provider.Settings.ACTION_DATE_SETTINGS)) }
+        catch (_: Exception) { Apps.open(this, Apps.SETTINGS, name = "Configurações") }
     }
 
     private fun greeting(): String {
-        val hr = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val hr = Calendar.getInstance().apply { timeInMillis = Clock.now() }.get(Calendar.HOUR_OF_DAY)
         return if (hr < 12) "Bom dia" else if (hr < 18) "Boa tarde" else "Boa noite"
     }
 
