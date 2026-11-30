@@ -26,6 +26,9 @@ class AppsActivity : Activity() {
     private lateinit var pal: Palette
     private lateinit var grid: GridLayout
     private var all: List<ResolveInfo> = emptyList()
+    private var showHidden = false
+    private var query = ""
+    private lateinit var hiddenChip: android.widget.TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,6 +64,11 @@ class AppsActivity : Activity() {
         }
         search.addView(go)
         top.addView(search, Ui.lp(0, dp(48), 1f).apply { leftMargin = dp(16) })
+        hiddenChip = Ui.text(this, "", 14f, pal.text).apply {
+            background = Ui.round(pal.panel2, dp(999).toFloat(), dp(1), pal.line); setPadding(dp(16), dp(10), dp(16), dp(10))
+            setOnClickListener { showHidden = !showHidden; fill(query) }
+        }
+        top.addView(hiddenChip, Ui.lp(WRAP, WRAP).apply { leftMargin = dp(12) })
         root.addView(top, Ui.lp(MATCH, WRAP))
 
         input.setOnEditorActionListener { _, id, ev ->
@@ -86,10 +94,18 @@ class AppsActivity : Activity() {
     }
 
     private fun fill(q: String) {
+        query = q
         grid.removeAllViews()
         val pm = packageManager
         val cell = (resources.displayMetrics.widthPixels - dp(44)) / 8
+        val hidden = Hidden.get(this)
+        val nHidden = all.count { it.activityInfo.packageName in hidden }
+        if (nHidden == 0) showHidden = false
+        hiddenChip.visibility = if (nHidden > 0) View.VISIBLE else View.GONE
+        hiddenChip.text = if (showHidden) "Voltar" else "Ocultos ($nHidden)"
         for (r in all) {
+            val pkg = r.activityInfo.packageName
+            if ((pkg in hidden) != showHidden) continue
             val label = r.loadLabel(pm).toString()
             if (q.isNotBlank() && !label.contains(q.trim(), ignoreCase = true)) continue
             val c = Ui.col(this).apply { gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(4), dp(10), dp(4), dp(10)) }
@@ -102,6 +118,11 @@ class AppsActivity : Activity() {
                     .setClassName(r.activityInfo.packageName, r.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 try { startActivity(i) } catch (_: Exception) { }
             }
+            c.setOnLongClickListener {
+                Hidden.toggle(this, pkg)
+                android.widget.Toast.makeText(this, if (showHidden) "$label voltou para a lista" else "$label escondido. Veja em Ocultos.", android.widget.Toast.LENGTH_SHORT).show()
+                fill(query); true
+            }
             Ui.press(c)
             grid.addView(c, GridLayout.LayoutParams().apply { width = cell; height = WRAP })
         }
@@ -113,5 +134,21 @@ class AppsActivity : Activity() {
                 else Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, text)
         try { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         catch (_: Exception) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(text))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+}
+
+/** Apps escondidos da lista (não desinstala nada). Segure um app para esconder ou mostrar. */
+object Hidden {
+    /** Apps do Google que não servem no carro: escondidos de início. */
+    private val DEFAULT = setOf(
+        "com.google.android.videos", "com.google.android.music", "com.google.android.apps.photos",
+        "com.google.android.gm", "com.google.android.talk", "com.google.android.apps.docs",
+        "com.google.android.apps.books", "com.google.android.apps.magazines", "com.google.android.play.games",
+        "com.google.android.apps.plus", "com.google.android.keep", "com.android.email")
+    private fun prefs(c: android.content.Context) = c.getSharedPreferences("apps", android.content.Context.MODE_PRIVATE)
+    fun get(c: android.content.Context): Set<String> = prefs(c).getStringSet("hidden", null) ?: DEFAULT
+    fun toggle(c: android.content.Context, pkg: String) {
+        val s = get(c).toMutableSet(); if (!s.remove(pkg)) s.add(pkg)
+        prefs(c).edit().putStringSet("hidden", s).apply()
     }
 }

@@ -1,0 +1,290 @@
+package br.fiesta.launcher
+
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Binder
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Parcel
+import java.util.concurrent.Executors
+
+/**
+ * Ponte com os serviços de fábrica da central (NWD).
+ * Os códigos e formatos foram lidos dos apps de fábrica (ver ESTUDO_APPS_FABRICA.md).
+ * Tudo roda numa linha separada para nunca travar a tela.
+ */
+private val worker = Executors.newSingleThreadExecutor()
+private val main = Handler(Looper.getMainLooper())
+
+private fun transact(b: IBinder?, desc: String, code: Int, write: (Parcel) -> Unit = {}, read: (Parcel) -> Unit = {}): Boolean {
+    if (b == null) return false
+    val d = Parcel.obtain(); val r = Parcel.obtain()
+    return try {
+        d.writeInterfaceToken(desc); write(d)
+        b.transact(code, d, r, 0); r.readException(); read(r); true
+    } catch (_: Throwable) { false } finally { d.recycle(); r.recycle() }
+}
+
+data class Station(val band: Int, val freq: Int, val name: String = "")
+
+/** Rádio: serviço com.nwd.radio.service (RadioFeature). */
+object RadioLink {
+    const val PKG = "com.nwd.radio.service"
+    private const val DESC = "com.nwd.radio.service.RadioFeature"
+    private const val CB = "com.nwd.radio.service.RadioCallback"
+
+    @Volatile private var remote: IBinder? = null
+    var connected = false; private set
+    var band = 0; private set
+    var freq = 0; private set
+    var ps = ""; private set
+    var rt = ""; private set
+    var stereo = false; private set
+    var scanning = false; private set
+    var presets: List<Station> = emptyList(); private set
+
+    private val listeners = ArrayList<() -> Unit>()
+    fun listen(f: () -> Unit) { if (f !in listeners) listeners.add(f) }
+    fun unlisten(f: () -> Unit) { listeners.remove(f) }
+    private fun emit() = main.post { listeners.toList().forEach { it() } }
+
+    /** Avisos que o serviço manda para nós. */
+    private val callback = object : Binder() {
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code == IBinder.INTERFACE_TRANSACTION) { reply?.writeString(CB); return true }
+            try {
+                data.enforceInterface(CB)
+                when (code) {
+                    2 -> { band = data.readByte().toInt(); freq = data.readInt(); ps = data.readString().orEmpty().trim(); emit() }
+                    4 -> { stereo = data.readInt() != 0; emit() }
+                    8 -> { presets = readStations(data); emit() }
+                    13 -> { rt = data.readString().orEmpty().trim(); emit() }
+                    14 -> { scanning = data.readInt() != 0; emit() }
+                }
+            } catch (_: Throwable) { }
+            reply?.writeNoException()
+            return true
+        }
+    }
+
+    private val conn = object : ServiceConnection {
+        override fun onServiceConnected(n: ComponentName?, b: IBinder?) {
+            remote = b; connected = true
+            worker.execute {
+                transact(remote, DESC, 24, { it.writeStrongBinder(callback) })
+                refreshNow()
+            }
+        }
+        override fun onServiceDisconnected(n: ComponentName?) { remote = null; connected = false; emit() }
+    }
+
+    private var bound = false
+    fun connect(ctx: Context): Boolean {
+        if (bound) { refresh(); return true }
+        bound = try {
+            ctx.applicationContext.bindService(Intent("com.nwd.radio.service.ACTION_RADIO_SERVICE").setPackage(PKG), conn, Context.BIND_AUTO_CREATE)
+        } catch (_: Throwable) { false }
+        return bound
+    }
+
+    fun refresh() = worker.execute { refreshNow() }
+    private fun refreshNow() {
+        transact(remote, DESC, 2, read = { r ->
+            if (r.readInt() != 0) { band = r.readByte().toInt(); ps = r.readString().orEmpty().trim(); freq = r.readInt() }
+        })
+        transact(remote, DESC, 21, read = { r -> presets = readStations(r) })
+        transact(remote, DESC, 28, read = { r -> rt = r.readString().orEmpty().trim() })
+        emit()
+    }
+
+    private fun readStations(p: Parcel): List<Station> {
+        val n = p.readInt(); if (n <= 0) return emptyList()
+        val out = ArrayList<Station>(n)
+        repeat(n) {
+            if (p.readInt() != 0) { val b = p.readByte().toInt(); val s = p.readString().orEmpty().trim(); val f = p.readInt(); out.add(Station(b, f, s)) }
+        }
+        return out
+    }
+
+    private fun cmd(code: Int, write: (Parcel) -> Unit = {}) = worker.execute { transact(remote, DESC, code, write); refreshNow() }
+
+    /** Procura a próxima estação com sinal (true = para frente). */
+    fun seek(up: Boolean) = cmd(3) { it.writeInt(if (up) 1 else 0) }
+    /** Ajuste fino de um passo. */
+    fun step(up: Boolean) {
+        if (freq <= 0) return
+        tune(Station(band, freq + if (up) 10 else -10))   // FM: 0,1 MHz · AM: 10 kHz
+    }
+    fun tune(st: Station) = cmd(1) { it.writeInt(st.freq); it.writeByte(st.band.toByte()); it.writeInt(0) }
+    fun changeBand() = cmd(5)
+    /** Busca e grava automaticamente as melhores estações. */
+    fun autoStore() = cmd(6)
+    fun savePreset(index: Int) = cmd(20) { it.writeByte(index.toByte()) }
+
+    fun isFm(f: Int) = f <= 0 || f >= 3000
+    /** 9850 → "98,5"; 1000 → "1000". */
+    fun number(f: Int): String = when {
+        f <= 0 -> "--"
+        isFm(f) -> if (f % 10 == 0) "%d,%d".format(f / 100, (f / 10) % 10) else "%d,%02d".format(f / 100, f % 100)
+        else -> f.toString()
+    }
+    fun unit(f: Int) = if (f <= 0) "" else if (isFm(f)) "MHz" else "kHz"
+    fun bandName(b: Int, f: Int) = if (isFm(f)) "FM" else "AM"
+}
+
+/** Bluetooth do telefone e música: serviço com.bt.bc03 (BTFeature). */
+object BtLink {
+    const val PKG = "com.bt.bc03"
+    private const val DESC = "com.bt.BTFeature"
+    @Volatile private var remote: IBinder? = null
+    private var bound = false
+    private val conn = object : ServiceConnection {
+        override fun onServiceConnected(n: ComponentName?, b: IBinder?) { remote = b; ready.forEach { it() }; ready.clear() }
+        override fun onServiceDisconnected(n: ComponentName?) { remote = null }
+    }
+    private val ready = ArrayList<() -> Unit>()
+
+    fun connect(ctx: Context) {
+        if (bound) return
+        bound = try {
+            ctx.applicationContext.bindService(Intent("com.bt.ACTION_START_SERVICE").setPackage(PKG), conn, Context.BIND_AUTO_CREATE)
+        } catch (_: Throwable) { false }
+    }
+
+    private fun run(code: Int, write: (Parcel) -> Unit = {}) = worker.execute { transact(remote, DESC, code, write) }
+
+    val isReady get() = remote != null
+    fun dial(number: String) = run(13) { it.writeString(number) }
+    fun answer() = run(14)
+    fun hangup() = run(15)
+    fun dtmf(c: Char) = run(22) { it.writeInt(c.code) }
+    fun queryId3() = run(60)
+    /** Troca o som da chamada entre o carro e o celular. */
+    fun switchAudio() = run(28)
+
+    /** Pergunta ao módulo se há celular conectado para ligações. */
+    fun phoneConnected(done: (Boolean?) -> Unit) = worker.execute {
+        var v: Boolean? = null
+        transact(remote, DESC, 35, read = { v = it.readInt() != 0 })
+        main.post { done(v) }
+    }
+}
+
+/** Estado da ligação, montado com os avisos do módulo Bluetooth. */
+object Call {
+    enum class State { IDLE, RINGING, DIALING, ACTIVE }
+    var state = State.IDLE; private set
+    var number = ""; private set
+    var name = ""; private set
+    var since = 0L; private set
+
+    private val listeners = ArrayList<() -> Unit>()
+    fun listen(f: () -> Unit) { if (f !in listeners) listeners.add(f) }
+    fun unlisten(f: () -> Unit) { listeners.remove(f) }
+
+    val ACTIONS = arrayOf(
+        "com.bt.ACTION_BT_INCOMING_CALL", "com.bt.ACTION_BT_OUTGOING_CALL",
+        "com.bt.ACTION_BT_BEGIN_CALL_ONLINE", "com.bt.ACTION_BT_END_CALL",
+    )
+
+    fun onBroadcast(ctx: Context, i: Intent) {
+        val num = (i.getStringExtra("extra_phone_number") ?: i.getStringExtra("extra_hfp_callnum")).orEmpty().trim()
+        val nm = (i.getStringExtra("extra_phone_name") ?: i.getStringExtra("extra_bt_name")).orEmpty().trim()
+        if (num.isNotEmpty()) number = num
+        if (nm.isNotEmpty()) name = nm
+        when (i.action) {
+            "com.bt.ACTION_BT_INCOMING_CALL" -> { state = State.RINGING; since = System.currentTimeMillis(); Recents.add(ctx, "in", number, name) }
+            "com.bt.ACTION_BT_OUTGOING_CALL" -> { state = State.DIALING; since = System.currentTimeMillis(); Recents.add(ctx, "out", number, name) }
+            "com.bt.ACTION_BT_BEGIN_CALL_ONLINE" -> { state = State.ACTIVE; since = System.currentTimeMillis() }
+            "com.bt.ACTION_BT_END_CALL" -> { state = State.IDLE; number = ""; name = "" }
+        }
+        if (name.isEmpty() && number.isNotEmpty()) name = Contacts.nameFor(ctx, number)
+        main.post { listeners.toList().forEach { it() } }
+    }
+}
+
+/** Fica sempre de ouvido nos avisos de ligação (registrado no manifesto). */
+class CallReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) = Call.onBroadcast(c, i)
+}
+
+/** Agenda baixada do celular pelo módulo Bluetooth. */
+object Contacts {
+    data class Entry(val name: String, val number: String)
+    private var cache: List<Entry>? = null
+    private var cacheAt = 0L
+
+    fun all(ctx: Context): List<Entry> {
+        cache?.let { if (System.currentTimeMillis() - cacheAt < 60_000) return it }
+        val out = LinkedHashMap<String, Entry>()
+        try {
+            ctx.contentResolver.query(android.net.Uri.parse("content://com.nwd.bt.provider/phonebook"),
+                arrayOf("phonebook_name", "phonebook_number"), null, null, "phonebook_name")?.use { c ->
+                while (c.moveToNext()) {
+                    val n = c.getString(0).orEmpty().trim(); val num = c.getString(1).orEmpty().trim()
+                    if (num.isNotEmpty()) out.putIfAbsent(n + "|" + digits(num), Entry(if (n.isEmpty()) num else n, num))
+                }
+            }
+        } catch (_: Throwable) { }
+        return out.values.sortedBy { it.name.lowercase() }.also { cache = it; cacheAt = System.currentTimeMillis() }
+    }
+
+    fun digits(s: String) = s.filter { it.isDigit() }.takeLast(8)
+    fun nameFor(ctx: Context, number: String): String {
+        val d = digits(number); if (d.length < 6) return ""
+        return all(ctx).firstOrNull { digits(it.number) == d }?.name.orEmpty()
+    }
+}
+
+/** Últimas ligações registradas pelo Fiesta (o módulo não guarda histórico acessível). */
+object Recents {
+    data class Item(val dir: String, val number: String, val name: String, val at: Long)
+    private fun sp(ctx: Context) = ctx.getSharedPreferences("recentes", Context.MODE_PRIVATE)
+
+    fun add(ctx: Context, dir: String, number: String, name: String) {
+        if (number.isBlank()) return
+        val list = list(ctx).toMutableList()
+        list.add(0, Item(dir, number, name, System.currentTimeMillis()))
+        val txt = list.take(30).joinToString("\n") { listOf(it.dir, it.number, it.name.replace("\t", " ").replace("\n", " "), it.at.toString()).joinToString("\t") }
+        sp(ctx).edit().putString("l", txt).apply()
+    }
+
+    fun list(ctx: Context): List<Item> = sp(ctx).getString("l", "")!!.lines().mapNotNull {
+        val p = it.split("\t"); if (p.size < 4) null else Item(p[0], p[1], p[2], p[3].toLongOrNull() ?: 0L)
+    }
+}
+
+/** Música tocando pelo Bluetooth (nome, artista, tocando ou pausado), compartilhada entre as telas. */
+object NowPlaying {
+    var title = ""; private set
+    var artist = ""; private set
+    var playing = false
+    private val listeners = ArrayList<() -> Unit>()
+    fun listen(f: () -> Unit) { if (f !in listeners) listeners.add(f) }
+    fun unlisten(f: () -> Unit) { listeners.remove(f) }
+    val ACTIONS = arrayOf("com.bt.ACTION_AVRCP_MUSIC_ID3", "com.bt.ACTION_BT_MUSIC_PLAY", "com.bt.ACTION_BT_MUSIC_PAUSE")
+
+    fun onBroadcast(i: Intent) {
+        when (i.action) {
+            "com.bt.ACTION_AVRCP_MUSIC_ID3" -> {
+                val t = i.getStringExtra("extra_avrcp_id3_title")?.trim().orEmpty()
+                if (t.isEmpty()) return
+                title = t; artist = i.getStringExtra("extra_avrcp_id3_artist")?.trim().orEmpty()
+            }
+            "com.bt.ACTION_BT_MUSIC_PLAY" -> playing = true
+            "com.bt.ACTION_BT_MUSIC_PAUSE" -> playing = false
+            else -> return
+        }
+        main.post { listeners.toList().forEach { it() } }
+    }
+
+    fun ask(ctx: Context) { ctx.sendBroadcast(Intent("com.nwd.ACTION_QUERY_A2DP_ID3")); BtLink.queryId3() }
+}
+
+class MediaReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) = NowPlaying.onBroadcast(i)
+}

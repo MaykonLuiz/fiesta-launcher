@@ -59,21 +59,24 @@ class MainActivity : Activity() {
     private lateinit var tvSong: TextView
     private lateinit var tvArtist: TextView
 
-    /** Avisos do módulo Bluetooth da central (nome da música, tocar e pausar). */
-    private val btReceiver = object : android.content.BroadcastReceiver() {
+    private lateinit var tvRadio: TextView
+    private lateinit var tvRadioUnit: TextView
+    private lateinit var tvRadioSub: TextView
+    private lateinit var callBanner: View
+    private lateinit var tvCallName: TextView
+    private lateinit var tvCallState: TextView
+
+    /** Música, rádio e ligação vêm da ponte com os serviços de fábrica (Nwd.kt). */
+    private val musicListener: () -> Unit = { renderMusic() }
+    private val radioListener: () -> Unit = { renderRadio() }
+    private val callListener: () -> Unit = { renderCallBanner() }
+    /** Aviso que o rádio de fábrica manda para a tela inicial quando a estação muda. */
+    private val radioReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
-            when (i.action) {
-                "com.bt.ACTION_AVRCP_MUSIC_ID3" -> {
-                    val t = i.getStringExtra("extra_avrcp_id3_title")?.trim().orEmpty()
-                    val a = i.getStringExtra("extra_avrcp_id3_artist")?.trim().orEmpty()
-                    if (t.isNotEmpty()) { tvSong.text = t; tvArtist.text = if (a.isNotEmpty()) a else "Bluetooth" }
-                }
-                "com.bt.ACTION_BT_MUSIC_PLAY" -> { playing = true; ppIcon.set("pause") }
-                "com.bt.ACTION_BT_MUSIC_PAUSE" -> { playing = false; ppIcon.set("play") }
-            }
+            val f = i.getIntExtra("extra_frequence", 0)
+            if (f > 0) { tvRadio.text = RadioLink.number(f); tvRadioUnit.text = RadioLink.unit(f) }
         }
     }
-    private var playing = false
     private val cards = ArrayList<View>()
 
     private val tripListener: () -> Unit = { h.post { updateTrip() } }
@@ -106,6 +109,9 @@ class MainActivity : Activity() {
         setContentView(build())
         askLocation()
         Trip.start(this)
+        // mesmo aviso que o launcher de fábrica manda ao abrir: acorda o módulo Bluetooth
+        sendBroadcast(Intent("com.nwd.ACTION_LAUNCHER_CREATE"))
+        BtLink.connect(this)
     }
 
     override fun onResume() {
@@ -113,10 +119,10 @@ class MainActivity : Activity() {
         immersive()
         val fresh = Palette.current(this)
         if (fresh != pal || Photo.signature(this, prefs) != photoStamp) { recreate(); return }
-        registerReceiver(btReceiver, android.content.IntentFilter().apply {
-            addAction("com.bt.ACTION_AVRCP_MUSIC_ID3"); addAction("com.bt.ACTION_BT_MUSIC_PLAY"); addAction("com.bt.ACTION_BT_MUSIC_PAUSE")
-        })
-        sendBroadcast(Intent("com.nwd.ACTION_QUERY_A2DP_ID3"))
+        NowPlaying.listen(musicListener); NowPlaying.ask(this); renderMusic()
+        RadioLink.listen(radioListener); RadioLink.connect(this); renderRadio()
+        Call.listen(callListener); renderCallBanner()
+        registerReceiver(radioReceiver, android.content.IntentFilter("com.nwd.action.ACTION_SEND_RADIO_FREQUENCE_NEW"))
         Trip.listen(tripListener)
         h.post(ticker)
         updateTrip()
@@ -126,7 +132,8 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         Trip.unlisten(tripListener)
-        try { unregisterReceiver(btReceiver) } catch (_: Exception) { }
+        NowPlaying.unlisten(musicListener); RadioLink.unlisten(radioListener); Call.unlisten(callListener)
+        try { unregisterReceiver(radioReceiver) } catch (_: Exception) { }
         h.removeCallbacks(ticker)
     }
 
@@ -177,6 +184,8 @@ class MainActivity : Activity() {
 
         content.addView(dock(), Ui.lp(MATCH, dp(92)).apply { topMargin = dp(14) })
         root.addView(content, Ui.flp(MATCH, MATCH))
+        callBanner = callBannerView()
+        root.addView(callBanner, Ui.flp(dp(520), dp(64), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(8) })
 
         if (!bootShown && prefs.bootAnim) {
             bootShown = true
@@ -297,7 +306,7 @@ class MainActivity : Activity() {
             val chip = Ui.text(this, label, 13f, pal.text, Fonts.regular).apply {
                 background = Ui.round(pal.panel2, dp(999).toFloat(), dp(1), pal.line)
                 setPadding(dp(10), dp(7), dp(10), dp(7)); maxLines = 1; textSize = 12f
-                setOnClickListener { Apps.open(this@MainActivity, pkg, name = label) }
+                setOnClickListener { if (pkg == Apps.BT_MUSIC) open(MusicActivity::class.java) else Apps.open(this@MainActivity, pkg, name = label) }
             }
             Ui.press(chip)
             sources.addView(chip, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(6) })
@@ -308,7 +317,7 @@ class MainActivity : Activity() {
         ppIcon = IconView(this, "play", pal.onAccent)
         pp.addView(ppIcon, Ui.flp(dp(22), dp(22), Gravity.CENTER))
         pp.setOnClickListener {
-            playing = !playing; ppIcon.set(if (playing) "pause" else "play")
+            NowPlaying.playing = !NowPlaying.playing; ppIcon.set(if (NowPlaying.playing) "pause" else "play")
             Apps.mediaKey(this, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
         }
         Ui.press(pp, 0.9f)
@@ -316,7 +325,7 @@ class MainActivity : Activity() {
         bottom.addView(ctrlButton("next") { Apps.mediaKey(this, KeyEvent.KEYCODE_MEDIA_NEXT) })
         col.addView(bottom)
         c.addView(col, Ui.flp(MATCH, MATCH))
-        c.setOnClickListener { Apps.open(this, Apps.BT_MUSIC, Apps.USB_MUSIC, name = "Música") }
+        c.setOnClickListener { open(MusicActivity::class.java) }
         return c
     }
 
@@ -337,13 +346,17 @@ class MainActivity : Activity() {
         val info = Ui.col(this)
         info.addView(Ui.label(this, "Rádio", pal))
         val big = Ui.row(this, Gravity.BOTTOM)
-        big.addView(Ui.text(this, "FM · AM", 34f, pal.text, Fonts.thin))
+        tvRadio = Ui.text(this, "FM · AM", 34f, pal.text, Fonts.thin)
+        big.addView(tvRadio)
+        tvRadioUnit = Ui.text(this, "", 14f, pal.muted)
+        big.addView(tvRadioUnit, Ui.lp(WRAP, WRAP).apply { leftMargin = dp(6); bottomMargin = dp(6) })
         info.addView(big, Ui.lp(WRAP, WRAP).apply { topMargin = dp(6) })
-        info.addView(Ui.text(this, "Toque para abrir as estações", 13f, pal.muted), Ui.lp(WRAP, WRAP).apply { topMargin = dp(4) })
+        tvRadioSub = Ui.text(this, "Toque para abrir as estações", 13f, pal.muted).apply { maxLines = 1 }
+        info.addView(tvRadioSub, Ui.lp(WRAP, WRAP).apply { topMargin = dp(4) })
         row.addView(info, Ui.lp(0, WRAP, 1f).apply { leftMargin = dp(18) })
         row.addView(IconView(this, "next", pal.muted), Ui.lp(dp(18), dp(18)))
         c.addView(row, Ui.flp(MATCH, MATCH))
-        c.setOnClickListener { Apps.open(this, Apps.RADIO, name = "Rádio") }
+        c.setOnClickListener { open(RadioActivity::class.java) }
         Ui.press(c, 0.98f)
         return c
     }
@@ -400,9 +413,9 @@ class MainActivity : Activity() {
         val items = listOf(
             Dock("Navegação", "nav", 0xFF34C38F, 0xFF127A6A) { Apps.openNav(this) },
             Dock("Vídeo", "video", 0xFFFF5A5F, 0xFFB3122B) { Apps.openVideo(this) },
-            Dock("Música", "music", 0xFFFF6FAE, 0xFF8A2BE2) { Apps.open(this, Apps.BT_MUSIC, Apps.USB_MUSIC, name = "Música") },
-            Dock("Rádio", "radio", 0xFFFFB347, 0xFFE0602A) { Apps.open(this, Apps.RADIO, name = "Rádio") },
-            Dock("Telefone", "phone", 0xFF4CD964, 0xFF1E9B4A) { Apps.open(this, Apps.PHONE, name = "Telefone") },
+            Dock("Música", "music", 0xFFFF6FAE, 0xFF8A2BE2) { open(MusicActivity::class.java) },
+            Dock("Rádio", "radio", 0xFFFFB347, 0xFFE0602A) { open(RadioActivity::class.java) },
+            Dock("Telefone", "phone", 0xFF4CD964, 0xFF1E9B4A) { open(PhoneActivity::class.java) },
             Dock("Android Auto", "car", 0xFF5AA2FF, 0xFF2B4FD6) { Apps.open(this, Apps.ZLINK, name = "Android Auto") },
             Dock("Apps", "apps", 0xFF8E9BB0, 0xFF4A5568) { startActivity(Intent(this, AppsActivity::class.java)) },
             Dock("Ajustes", "settings", 0xFF6F7787, 0xFF2D323D) { startActivity(Intent(this, SettingsActivity::class.java)) },
@@ -425,6 +438,53 @@ class MainActivity : Activity() {
             bar.addView(b, Ui.lp(0, MATCH, 1f))
         }
         return bar
+    }
+
+    private fun open(c: Class<*>) = startActivity(Intent(this, c))
+
+    private fun renderMusic() {
+        if (NowPlaying.title.isNotEmpty()) { tvSong.text = NowPlaying.title; tvArtist.text = NowPlaying.artist.ifEmpty { "Bluetooth" } }
+        ppIcon.set(if (NowPlaying.playing) "pause" else "play")
+    }
+
+    private fun renderRadio() {
+        val f = RadioLink.freq
+        if (f <= 0) return
+        tvRadio.text = RadioLink.number(f); tvRadioUnit.text = RadioLink.unit(f)
+        tvRadioSub.text = listOf(RadioLink.bandName(RadioLink.band, f), RadioLink.ps).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+
+    /** Faixa discreta no topo quando há ligação (toque para abrir o Telefone). */
+    private fun callBannerView(): View {
+        val b = Ui.row(this).apply {
+            background = Ui.round(if (pal.night) 0xF0181B23.toInt() else 0xF8FFFFFF.toInt(), dp(999).toFloat(), dp(1), Ui.withAlpha(0xFF22B35A.toInt(), 0x99))
+            elevation = dp(12).toFloat(); setPadding(dp(10), 0, dp(10), 0); visibility = View.GONE
+        }
+        val ic = FrameLayout(this).apply { background = Ui.round(0xFF22B35A.toInt(), dp(999).toFloat()) }
+        ic.addView(IconView(this, "phone", 0xFFFFFFFF.toInt(), 2f), Ui.flp(dp(20), dp(20), Gravity.CENTER))
+        b.addView(ic, Ui.lp(dp(44), dp(44)))
+        val t = Ui.col(this)
+        tvCallName = Ui.text(this, "", 16f, pal.text, Fonts.medium).apply { maxLines = 1 }
+        tvCallState = Ui.text(this, "", 12f, pal.muted)
+        t.addView(tvCallName); t.addView(tvCallState)
+        b.addView(t, Ui.lp(0, WRAP, 1f).apply { leftMargin = dp(12) })
+        val end = FrameLayout(this).apply { background = Ui.round(0xFFE5484D.toInt(), dp(999).toFloat()) }
+        end.addView(IconView(this, "phone", 0xFFFFFFFF.toInt(), 2f), Ui.flp(dp(20), dp(20), Gravity.CENTER))
+        end.setOnClickListener { BtLink.hangup() }
+        b.addView(end, Ui.lp(dp(44), dp(44)))
+        b.setOnClickListener { open(PhoneActivity::class.java) }
+        return b
+    }
+
+    private fun renderCallBanner() {
+        if (Call.state == Call.State.IDLE) { callBanner.visibility = View.GONE; return }
+        tvCallName.text = Call.name.ifEmpty { Call.number.ifEmpty { "Ligação" } }
+        tvCallState.text = when (Call.state) {
+            Call.State.RINGING -> "Chamada recebida · toque para atender"
+            Call.State.DIALING -> "Chamando…"
+            else -> "Em chamada"
+        }
+        callBanner.visibility = View.VISIBLE
     }
 
     // ------------------------------------------------------------------ relógio
