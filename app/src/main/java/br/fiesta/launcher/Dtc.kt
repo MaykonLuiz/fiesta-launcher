@@ -1,0 +1,137 @@
+package br.fiesta.launcher
+
+/** Descrição em português dos códigos de falha OBD2 genéricos (SAE J2012) mais comuns. */
+object Dtc {
+    private val known = mapOf(
+        "P0010" to "Comando de válvulas variável (admissão): circuito do atuador",
+        "P0011" to "Comando de válvulas variável (admissão): avançado demais",
+        "P0016" to "Sincronismo entre virabrequim e comando fora do esperado",
+        "P0030" to "Aquecedor da sonda lambda 1 (antes do catalisador): circuito",
+        "P0031" to "Aquecedor da sonda lambda 1: sinal baixo",
+        "P0032" to "Aquecedor da sonda lambda 1: sinal alto",
+        "P0036" to "Aquecedor da sonda lambda 2 (depois do catalisador): circuito",
+        "P0037" to "Aquecedor da sonda lambda 2: sinal baixo",
+        "P0038" to "Aquecedor da sonda lambda 2: sinal alto",
+        "P0100" to "Sensor de fluxo de ar (MAF): circuito",
+        "P0101" to "Sensor de fluxo de ar (MAF): leitura fora da faixa",
+        "P0102" to "Sensor de fluxo de ar (MAF): sinal baixo",
+        "P0103" to "Sensor de fluxo de ar (MAF): sinal alto",
+        "P0105" to "Sensor de pressão do coletor (MAP): circuito",
+        "P0106" to "Sensor de pressão do coletor (MAP): leitura fora da faixa",
+        "P0107" to "Sensor de pressão do coletor (MAP): sinal baixo",
+        "P0108" to "Sensor de pressão do coletor (MAP): sinal alto",
+        "P0110" to "Sensor de temperatura do ar: circuito",
+        "P0112" to "Sensor de temperatura do ar: sinal baixo",
+        "P0113" to "Sensor de temperatura do ar: sinal alto",
+        "P0115" to "Sensor de temperatura do motor: circuito",
+        "P0116" to "Sensor de temperatura do motor: leitura fora da faixa",
+        "P0117" to "Sensor de temperatura do motor: sinal baixo",
+        "P0118" to "Sensor de temperatura do motor: sinal alto",
+        "P0120" to "Sensor de posição da borboleta (TPS): circuito",
+        "P0121" to "Sensor de posição da borboleta (TPS): leitura fora da faixa",
+        "P0122" to "Sensor de posição da borboleta (TPS): sinal baixo",
+        "P0123" to "Sensor de posição da borboleta (TPS): sinal alto",
+        "P0125" to "Motor demora para atingir a temperatura de trabalho",
+        "P0128" to "Temperatura do motor abaixo do normal (válvula termostática)",
+        "P0130" to "Sonda lambda 1: circuito",
+        "P0131" to "Sonda lambda 1: tensão baixa",
+        "P0132" to "Sonda lambda 1: tensão alta",
+        "P0133" to "Sonda lambda 1: resposta lenta",
+        "P0134" to "Sonda lambda 1: sem atividade",
+        "P0135" to "Aquecedor da sonda lambda 1: circuito",
+        "P0136" to "Sonda lambda 2: circuito",
+        "P0137" to "Sonda lambda 2: tensão baixa",
+        "P0138" to "Sonda lambda 2: tensão alta",
+        "P0140" to "Sonda lambda 2: sem atividade",
+        "P0141" to "Aquecedor da sonda lambda 2: circuito",
+        "P0170" to "Correção de combustível fora do normal",
+        "P0171" to "Mistura pobre (pouco combustível ou entrada falsa de ar)",
+        "P0172" to "Mistura rica (combustível em excesso)",
+        "P0201" to "Bico injetor do cilindro 1: circuito",
+        "P0202" to "Bico injetor do cilindro 2: circuito",
+        "P0203" to "Bico injetor do cilindro 3: circuito",
+        "P0204" to "Bico injetor do cilindro 4: circuito",
+        "P0230" to "Bomba de combustível: circuito",
+        "P0261" to "Bico injetor do cilindro 1: sinal baixo",
+        "P0262" to "Bico injetor do cilindro 1: sinal alto",
+        "P0264" to "Bico injetor do cilindro 2: sinal baixo",
+        "P0265" to "Bico injetor do cilindro 2: sinal alto",
+        "P0267" to "Bico injetor do cilindro 3: sinal baixo",
+        "P0268" to "Bico injetor do cilindro 3: sinal alto",
+        "P0270" to "Bico injetor do cilindro 4: sinal baixo",
+        "P0271" to "Bico injetor do cilindro 4: sinal alto",
+        "P0300" to "Falha de combustão em vários cilindros",
+        "P0301" to "Falha de combustão no cilindro 1",
+        "P0302" to "Falha de combustão no cilindro 2",
+        "P0303" to "Falha de combustão no cilindro 3",
+        "P0304" to "Falha de combustão no cilindro 4",
+        "P0315" to "Variação do virabrequim não aprendida",
+        "P0325" to "Sensor de detonação: circuito",
+        "P0327" to "Sensor de detonação: sinal baixo",
+        "P0328" to "Sensor de detonação: sinal alto",
+        "P0335" to "Sensor de rotação (virabrequim): circuito",
+        "P0336" to "Sensor de rotação (virabrequim): sinal fora da faixa",
+        "P0340" to "Sensor de fase (comando de válvulas): circuito",
+        "P0341" to "Sensor de fase (comando de válvulas): sinal fora da faixa",
+        "P0351" to "Bobina de ignição A: circuito",
+        "P0352" to "Bobina de ignição B: circuito",
+        "P0353" to "Bobina de ignição C: circuito",
+        "P0354" to "Bobina de ignição D: circuito",
+        "P0400" to "Recirculação de gases (EGR): fluxo",
+        "P0420" to "Eficiência do catalisador abaixo do limite",
+        "P0440" to "Sistema de vapores do tanque (cânister): falha",
+        "P0442" to "Sistema de vapores do tanque: pequeno vazamento",
+        "P0443" to "Válvula do cânister: circuito",
+        "P0455" to "Sistema de vapores do tanque: grande vazamento (tampa do tanque?)",
+        "P0456" to "Sistema de vapores do tanque: vazamento muito pequeno",
+        "P0457" to "Sistema de vapores do tanque: tampa do tanque solta",
+        "P0480" to "Ventoinha do radiador 1: circuito",
+        "P0481" to "Ventoinha do radiador 2: circuito",
+        "P0500" to "Sensor de velocidade do veículo: falha",
+        "P0501" to "Sensor de velocidade do veículo: leitura fora da faixa",
+        "P0505" to "Controle da marcha lenta: falha",
+        "P0506" to "Marcha lenta abaixo do esperado",
+        "P0507" to "Marcha lenta acima do esperado",
+        "P0532" to "Sensor de pressão do ar-condicionado: sinal baixo",
+        "P0533" to "Sensor de pressão do ar-condicionado: sinal alto",
+        "P0560" to "Tensão do sistema (bateria/alternador) fora do normal",
+        "P0562" to "Tensão do sistema baixa (bateria ou alternador)",
+        "P0563" to "Tensão do sistema alta",
+        "P0600" to "Falha de comunicação interna da central do motor",
+        "P0603" to "Memória da central do motor perdida (bateria desligada?)",
+        "P0604" to "Memória RAM da central do motor",
+        "P0605" to "Memória ROM da central do motor",
+        "P0606" to "Processador da central do motor",
+        "P0627" to "Bomba de combustível: circuito de controle",
+        "P0645" to "Relé do compressor do ar-condicionado: circuito",
+        "P0650" to "Luz de injeção (painel): circuito",
+        "P0700" to "Câmbio automático com falha (ler a central do câmbio)",
+        "P1000" to "Testes do OBD ainda não concluídos (normal depois de apagar ou trocar bateria)",
+        "P2195" to "Sonda lambda 1 indica mistura pobre o tempo todo",
+        "P2196" to "Sonda lambda 1 indica mistura rica o tempo todo",
+        "U0001" to "Rede CAN de alta velocidade: falha de comunicação",
+        "U0073" to "Rede CAN: módulo desligado da comunicação",
+        "U0100" to "Sem comunicação com a central do motor",
+        "U0121" to "Sem comunicação com o módulo do ABS",
+        "U0155" to "Sem comunicação com o painel de instrumentos",
+    )
+
+    fun describe(code: String): String = known[code] ?: group(code)
+
+    private fun group(code: String): String {
+        if (code.length < 5) return "Código desconhecido"
+        val sys = when (code[0]) { 'P' -> "Motor/câmbio"; 'C' -> "Chassi (freios, suspensão)"; 'B' -> "Carroceria (airbag, conforto)"; else -> "Rede de comunicação" }
+        if (code[1] != '0' && code[1] != '2') return "$sys: código específico da Ford. Consulte um mecânico com o scanner da marca."
+        if (code[0] != 'P') return "$sys: código genérico"
+        return when (code[2]) {
+            '0', '1' -> "Medição de ar e combustível"
+            '2' -> "Injeção de combustível"
+            '3' -> "Ignição ou falha de combustão"
+            '4' -> "Controle de emissões"
+            '5' -> "Velocidade, marcha lenta ou entradas auxiliares"
+            '6' -> "Central do motor ou saídas"
+            '7', '8', '9' -> "Câmbio"
+            else -> "Motor/câmbio"
+        }
+    }
+}

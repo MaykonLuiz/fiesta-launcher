@@ -1,0 +1,329 @@
+package br.fiesta.launcher
+
+import android.annotation.SuppressLint
+import android.app.Dialog
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.drawable.ColorDrawable
+import android.view.Gravity
+import android.view.View
+import android.view.Window
+import android.widget.FrameLayout
+import android.widget.GridLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import br.fiesta.launcher.Ui.MATCH
+import br.fiesta.launcher.Ui.WRAP
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Painel do carro pelo OBD2: dados do motor ao vivo, luz de injeção e códigos de falha. */
+@SuppressLint("MissingPermission")
+class ObdActivity : Screen() {
+    override val screenTitle = "Carro"
+    override val icon = "car"
+    override val tint = 0xFF34C3D6.toInt() to 0xFF1E5BD6.toInt()
+
+    private lateinit var tvState: TextView
+    private lateinit var dot: View
+    private lateinit var btnConn: TextView
+    private lateinit var tvMil: TextView
+    private lateinit var tvMilSub: TextView
+    private lateinit var codeList: LinearLayout
+    private val tiles = LinkedHashMap<String, TextView>()
+    private var codes: Obd.Codes? = null
+    private var reading = false
+    private val listener: () -> Unit = { render() }
+
+    // ------------------------------------------------------------------ montagem
+    override fun headerExtra(row: LinearLayout) {
+        dot = View(this).apply { background = Ui.round(pal.muted, dp(999).toFloat()) }
+        row.addView(dot, Ui.lp(dp(10), dp(10)).apply { rightMargin = dp(8) })
+        tvState = Ui.text(this, "", 13f, pal.muted).apply { maxLines = 1 }
+        row.addView(tvState, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(12) })
+        btnConn = chip("Conectar") { onConnClick() }
+        btnConn.setOnLongClickListener { Obd.disconnect(); chooseAdapter(); true }   // segurar: trocar de adaptador
+        row.addView(btnConn)
+    }
+
+    override fun content(): View {
+        val row = Ui.row(this, Gravity.TOP)
+
+        // esquerda: dados ao vivo
+        val left = Ui.col(this).apply { background = Ui.card(this@ObdActivity, pal); setPadding(dp(18), dp(14), dp(18), dp(14)) }
+        left.addView(Ui.label(this, "Motor agora", pal))
+        val g = GridLayout(this).apply { columnCount = 3; rowCount = 3 }
+        val items = listOf("rpm" to "Rotação", "speed" to "Velocidade", "coolant" to "Temp. do motor",
+            "volts" to "Bateria", "load" to "Carga do motor", "throttle" to "Acelerador",
+            "intake" to "Temp. do ar", "fuel" to "Combustível", "trim" to "Correção mistura")
+        items.forEachIndexed { i, (key, label) ->
+            val t = Ui.col(this).apply { background = Ui.round(pal.panel2, dp(14).toFloat(), dp(1), pal.line); setPadding(dp(14), dp(10), dp(10), dp(10)) }
+            t.addView(Ui.text(this, label, 11f, pal.muted, Fonts.medium, 0.04f).apply { maxLines = 1 })
+            t.addView(View(this), Ui.lp(1, 0, 1f))
+            val v = Ui.text(this, "--", if (key == "rpm") 40f else 32f, pal.text, Fonts.thin).apply { maxLines = 1 }
+            t.addView(v, Ui.lp(WRAP, WRAP))
+            tiles[key] = v
+            g.addView(t, GridLayout.LayoutParams(GridLayout.spec(i / 3, 1f), GridLayout.spec(i % 3, 1f)).apply {
+                width = 0; height = 0; setMargins(dp(4), dp(4), dp(4), dp(4))
+            })
+        }
+        left.addView(g, Ui.lp(MATCH, 0, 1f).apply { topMargin = dp(8) })
+        row.addView(left, Ui.lp(0, MATCH, 1.35f))
+
+        // direita: luz de injeção e códigos
+        val right = Ui.col(this).apply { background = Ui.card(this@ObdActivity, pal); setPadding(dp(18), dp(14), dp(18), dp(14)) }
+        right.addView(Ui.label(this, "Luz de injeção", pal))
+        tvMil = Ui.text(this, "--", 22f, pal.text, Fonts.light)
+        right.addView(tvMil, Ui.lp(WRAP, WRAP).apply { topMargin = dp(6) })
+        tvMilSub = Ui.text(this, "", 12f, pal.muted)
+        right.addView(tvMilSub, Ui.lp(MATCH, WRAP).apply { topMargin = dp(2) })
+        val acts = Ui.row(this)
+        acts.addView(chip("Ler códigos", true) { readCodes() }, Ui.lp(0, WRAP, 1f).apply { rightMargin = dp(6) })
+        acts.addView(chip("Histórico") { history() }, Ui.lp(0, WRAP, 1f).apply { rightMargin = dp(6) })
+        acts.addView(dangerChip("Apagar") { askClear() }, Ui.lp(0, WRAP, 1f))
+        right.addView(acts, Ui.lp(MATCH, WRAP).apply { topMargin = dp(12) })
+        val sc = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        codeList = Ui.col(this)
+        sc.addView(codeList, FrameLayout.LayoutParams(MATCH, WRAP))
+        right.addView(sc, Ui.lp(MATCH, 0, 1f).apply { topMargin = dp(10) })
+        row.addView(right, Ui.lp(0, MATCH, 1f).apply { leftMargin = dp(12) })
+        return row
+    }
+
+    private fun dangerChip(text: String, action: () -> Unit): TextView =
+        Ui.text(this, text, 14f, 0xFFE5484D.toInt(), Fonts.medium).apply {
+            background = Ui.round(pal.panel2, dp(999).toFloat(), dp(1), Ui.withAlpha(0xFFE5484D.toInt(), 0x99))
+            setPadding(dp(12), dp(9), dp(12), dp(9)); gravity = Gravity.CENTER
+            setOnClickListener { action() }; Ui.press(this)
+        }
+
+    // ------------------------------------------------------------------ ciclo de vida
+    override fun onResume() {
+        super.onResume()
+        Obd.listen(listener)
+        if (Obd.state == Obd.State.OFF && Obd.savedAddress(this).isNotEmpty()) Obd.connect(this, Obd.savedAddress(this))
+        render()
+        if (Obd.state == Obd.State.OFF && Obd.savedAddress(this).isEmpty()) chooseAdapter()
+    }
+
+    override fun onPause() { super.onPause(); Obd.unlisten(listener) }
+
+    private fun render() {
+        val st = Obd.state
+        tvState.text = when {
+            st == Obd.State.OFF && Obd.savedAddress(this).isEmpty() -> "Nenhum adaptador escolhido"
+            else -> Obd.status
+        }
+        dot.background = Ui.round(when (st) { Obd.State.ON -> 0xFF22B35A.toInt(); Obd.State.CONNECTING -> 0xFFF5A524.toInt(); else -> pal.muted }, dp(999).toFloat())
+        btnConn.text = when (st) { Obd.State.OFF -> if (Obd.savedAddress(this).isEmpty()) "Escolher adaptador" else "Conectar"; else -> "Desconectar" }
+
+        fun set(k: String, v: Any?, unit: String) { tiles[k]?.text = if (v == null) "--" else "$v$unit" }
+        set("rpm", Obd.rpm, "")
+        set("speed", Obd.speed, " km/h")
+        set("coolant", Obd.coolant, " °C")
+        set("volts", Obd.volts?.let { String.format(Locale("pt", "BR"), "%.1f", it) }, " V")
+        set("load", Obd.load, "%")
+        set("throttle", Obd.throttle, "%")
+        set("intake", Obd.intake, " °C")
+        set("fuel", Obd.fuel, "%")
+        tiles["trim"]?.text = if (Obd.stft == null && Obd.ltft == null) "--" else "${sign(Obd.stft)} / ${sign(Obd.ltft)}%"
+        // alerta visual simples
+        tiles["coolant"]?.setTextColor(if ((Obd.coolant ?: 0) >= 105) 0xFFE5484D.toInt() else pal.text)
+        tiles["volts"]?.setTextColor(Obd.volts.let { if (it != null && (it < 11.8 || it > 15.0)) 0xFFE5484D.toInt() else pal.text })
+
+        if (st != Obd.State.ON) { tvMil.text = "--"; tvMilSub.text = "Conecte o adaptador com a ignição ligada." }
+        else {
+            tvMil.text = if (Obd.mil) "Acesa" else "Apagada"
+            tvMil.setTextColor(if (Obd.mil) 0xFFF5A524.toInt() else pal.text)
+            tvMilSub.text = if (Obd.dtcCount > 0) "O carro informa ${Obd.dtcCount} código(s) guardado(s). Toque em Ler códigos." else "Nenhum código guardado informado pelo carro."
+        }
+        if (codes == null && !reading) {
+            codeList.removeAllViews()
+            codeList.addView(Ui.text(this, "Toque em Ler códigos para ver as falhas.", 13f, pal.muted))
+        }
+    }
+
+    private fun sign(v: Int?) = when { v == null -> "--"; v > 0 -> "+$v"; else -> "$v" }
+
+    // ------------------------------------------------------------------ códigos
+    private fun readCodes() {
+        if (Obd.state != Obd.State.ON) { toast("Conecte o adaptador primeiro"); return }
+        reading = true
+        codeList.removeAllViews()
+        codeList.addView(Ui.text(this, "Lendo códigos…", 13f, pal.muted))
+        Obd.readCodes { c ->
+            reading = false; codes = c
+            showCodes(c)
+        }
+    }
+
+    private fun showCodes(c: Obd.Codes?) {
+        codeList.removeAllViews()
+        if (c == null) { codeList.addView(Ui.text(this, "Não consegui ler. Confira a conexão.", 13f, pal.muted)); return }
+        val all = c.stored.map { it to "Guardado" } + c.pending.filter { it !in c.stored }.map { it to "Pendente" } +
+            c.permanent.filter { it !in c.stored }.map { it to "Permanente" }
+        if (all.isEmpty()) {
+            codeList.addView(Ui.text(this, "Nenhum código de falha. Tudo certo.", 15f, 0xFF22B35A.toInt(), Fonts.medium))
+            return
+        }
+        for ((code, kind) in all) codeList.addView(codeRow(code, kind), Ui.lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
+        codeList.addView(Ui.text(this, "Pendente: o carro desconfia, mas ainda não acendeu a luz. Permanente: só some sozinho depois que o carro confirmar o conserto.", 11f, pal.muted),
+            Ui.lp(MATCH, WRAP).apply { topMargin = dp(4) })
+    }
+
+    private fun codeRow(code: String, kind: String): View {
+        val r = Ui.row(this, Gravity.TOP).apply { background = Ui.round(pal.panel2, dp(12).toFloat(), dp(1), pal.line); setPadding(dp(12), dp(10), dp(12), dp(10)) }
+        val color = if (kind == "Guardado") 0xFFF5A524.toInt() else pal.muted
+        r.addView(Ui.text(this, code, 16f, color, Fonts.medium), Ui.lp(dp(66), WRAP))
+        val t = Ui.col(this)
+        t.addView(Ui.text(this, Dtc.describe(code), 13f, pal.text))
+        t.addView(Ui.text(this, kind, 11f, pal.muted), Ui.lp(WRAP, WRAP).apply { topMargin = dp(2) })
+        r.addView(t, Ui.lp(0, WRAP, 1f))
+        return r
+    }
+
+    private fun askClear() {
+        if (Obd.state != Obd.State.ON) { toast("Conecte o adaptador primeiro"); return }
+        val c = codes
+        if (c == null) { toast("Leia os códigos antes de apagar"); return }
+        dialog("Apagar códigos de falha?",
+            "Antes de apagar:\n" +
+            "• Motor DESLIGADO, só a ignição ligada, carro parado.\n" +
+            "• Apagar não conserta nada. Se a falha continuar, a luz acende de novo.\n" +
+            "• Os testes de emissões do carro zeram e levam alguns dias rodando para refazer (importante antes de vistoria).\n" +
+            "• Os códigos lidos ficam guardados no Histórico.",
+            "Apagar agora", danger = true) { doClear() }
+    }
+
+    private fun doClear() {
+        codeList.removeAllViews()
+        codeList.addView(Ui.text(this, "Conferindo se o motor está desligado…", 13f, pal.muted))
+        Obd.clearCodes { ok, msg ->
+            dialog(if (ok) "Pronto" else "Nada foi apagado", msg, "Ok", danger = false) { }
+            if (ok) readCodes() else showCodes(codes)
+        }
+    }
+
+    private fun history() {
+        val h = DtcHistory.list(this)
+        val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("pt", "BR"))
+        val msg = if (h.isEmpty()) "Nenhum código registrado ainda." else h.take(12).joinToString("\n\n") { (t, cs) ->
+            fmt.format(Date(t)) + "\n" + cs.joinToString("\n") { "$it  ${Dtc.describe(it)}" }
+        }
+        dialog("Histórico de códigos", msg, "Fechar", danger = false, scroll = true) { }
+    }
+
+    // ------------------------------------------------------------------ adaptador
+    private fun onConnClick() {
+        when {
+            Obd.state != Obd.State.OFF -> Obd.disconnect()
+            Obd.savedAddress(this).isEmpty() -> chooseAdapter()
+            else -> Obd.connect(this, Obd.savedAddress(this))
+        }
+    }
+
+    private var picker: Dialog? = null
+    private var pickerList: LinearLayout? = null
+    private val found = LinkedHashMap<String, BluetoothDevice>()
+    private val scanReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                BluetoothDevice.ACTION_FOUND -> {
+                    @Suppress("DEPRECATION") val d = i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
+                    found[d.address] = d; fillPicker()
+                }
+                BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
+                    @Suppress("DEPRECATION") val d = i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
+                    if (d.bondState == BluetoothDevice.BOND_BONDED && Obd.looksLikeObd(d)) { use(d); return }
+                    fillPicker()
+                }
+            }
+        }
+    }
+
+    private fun chooseAdapter() {
+        val bt = BluetoothAdapter.getDefaultAdapter()
+        if (bt == null) { toast("Esta central não tem Bluetooth disponível"); return }
+        if (!bt.isEnabled) { dialog("Bluetooth desligado", "Ligue o Bluetooth em Ajustes e tente de novo.", "Ok", false) { }; return }
+        if (picker?.isShowing == true) return
+        val d = Dialog(this); d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val box = Ui.col(this).apply { background = Ui.round(pal.panel, dp(20).toFloat(), dp(1), pal.line); setPadding(dp(24), dp(20), dp(24), dp(18)) }
+        box.addView(Ui.text(this, "Escolher o adaptador OBD2", 20f, pal.text, Fonts.light))
+        box.addView(Ui.text(this, "Ligue a ignição com o adaptador encaixado. Se pedir senha, normalmente é 1234 ou 0000.", 13f, pal.muted),
+            Ui.lp(MATCH, WRAP).apply { topMargin = dp(6) })
+        val sc = ScrollView(this)
+        pickerList = Ui.col(this)
+        sc.addView(pickerList, FrameLayout.LayoutParams(MATCH, WRAP))
+        box.addView(sc, Ui.lp(MATCH, dp(280)).apply { topMargin = dp(12) })
+        val acts = Ui.row(this, Gravity.END or Gravity.CENTER_VERTICAL)
+        acts.addView(chip("Fechar") { d.dismiss() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(10) })
+        acts.addView(chip("Procurar", true) { found.clear(); bt.cancelDiscovery(); bt.startDiscovery(); toast("Procurando por 12 segundos"); fillPicker() })
+        box.addView(acts, Ui.lp(MATCH, WRAP).apply { topMargin = dp(12) })
+        d.setContentView(box, LinearLayout.LayoutParams(dp(560), WRAP))
+        d.window?.setBackgroundDrawable(ColorDrawable(0))
+        d.setOnDismissListener { try { unregisterReceiver(scanReceiver) } catch (_: Exception) { }; try { bt.cancelDiscovery() } catch (_: Exception) { }; picker = null }
+        registerReceiver(scanReceiver, IntentFilter().apply { addAction(BluetoothDevice.ACTION_FOUND); addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED) })
+        picker = d
+        fillPicker()
+        d.show()
+    }
+
+    private fun fillPicker() {
+        val list = pickerList ?: return
+        list.removeAllViews()
+        val bt = BluetoothAdapter.getDefaultAdapter() ?: return
+        val bonded = bt.bondedDevices.orEmpty().sortedByDescending { Obd.looksLikeObd(it) }
+        val near = found.values.filter { f -> bonded.none { it.address == f.address } }.sortedByDescending { Obd.looksLikeObd(it) }
+        list.addView(Ui.label(this, "Pareados", pal))
+        for (d in bonded) list.addView(deviceRow(d, if (Obd.looksLikeObd(d)) "Parece um OBD2 · toque para usar" else "Toque para usar") { use(d) })
+        list.addView(Ui.label(this, "Por perto", pal), Ui.lp(WRAP, WRAP).apply { topMargin = dp(12) })
+        if (near.isEmpty()) list.addView(Ui.text(this, "Toque em Procurar.", 13f, pal.muted).apply { setPadding(0, dp(6), 0, dp(6)) })
+        for (d in near) list.addView(deviceRow(d, if (d.bondState == BluetoothDevice.BOND_BONDING) "Pareando…" else "Toque para parear") {
+            bt.cancelDiscovery(); d.createBond(); toast("Pareando. Se pedir senha, use 1234 ou 0000.")
+        })
+    }
+
+    private fun deviceRow(d: BluetoothDevice, sub: String, click: () -> Unit): View {
+        val r = Ui.row(this).apply { setPadding(dp(4), dp(10), dp(4), dp(10)) }
+        val obd = Obd.looksLikeObd(d)
+        r.addView(IconView(this, if (obd) "car" else "bt", if (obd) pal.accent else pal.muted), Ui.lp(dp(22), dp(22)).apply { rightMargin = dp(12) })
+        val t = Ui.col(this)
+        t.addView(Ui.text(this, d.name ?: d.address, 15f, pal.text))
+        t.addView(Ui.text(this, "$sub · ${d.address}", 11f, pal.muted))
+        r.addView(t, Ui.lp(0, WRAP, 1f))
+        r.setOnClickListener { click() }
+        Ui.press(r, 0.98f)
+        return r
+    }
+
+    private fun use(d: BluetoothDevice) {
+        picker?.dismiss()
+        Obd.connect(this, d.address)
+        toast("Conectando em ${d.name ?: d.address}")
+    }
+
+    // ------------------------------------------------------------------ diálogo
+    private fun dialog(title: String, msg: String, okLabel: String, danger: Boolean, scroll: Boolean = false, ok: () -> Unit) {
+        val d = Dialog(this); d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val box = Ui.col(this).apply { background = Ui.round(pal.panel, dp(20).toFloat(), dp(1), pal.line); setPadding(dp(26), dp(22), dp(26), dp(20)) }
+        box.addView(Ui.text(this, title, 20f, pal.text, Fonts.light))
+        val body = Ui.text(this, msg, 14f, pal.muted).apply { setLineSpacing(0f, 1.2f) }
+        if (scroll) {
+            val sc = ScrollView(this); sc.addView(body)
+            box.addView(sc, Ui.lp(MATCH, dp(300)).apply { topMargin = dp(10) })
+        } else box.addView(body, Ui.lp(MATCH, WRAP).apply { topMargin = dp(10) })
+        val acts = Ui.row(this, Gravity.END or Gravity.CENTER_VERTICAL)
+        if (danger) acts.addView(chip("Cancelar") { d.dismiss() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(10) })
+        acts.addView(if (danger) dangerChip(okLabel) { d.dismiss(); ok() } else chip(okLabel, true) { d.dismiss(); ok() })
+        box.addView(acts, Ui.lp(MATCH, WRAP).apply { topMargin = dp(18) })
+        d.setContentView(box, LinearLayout.LayoutParams(dp(560), WRAP))
+        d.window?.setBackgroundDrawable(ColorDrawable(0))
+        d.show()
+    }
+}

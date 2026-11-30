@@ -112,6 +112,7 @@ class MainActivity : Activity() {
         // mesmo aviso que o launcher de fábrica manda ao abrir: acorda o módulo Bluetooth
         sendBroadcast(Intent("com.nwd.ACTION_LAUNCHER_CREATE"))
         BtLink.connect(this)
+        Obd.autoConnect(this)
     }
 
     override fun onResume() {
@@ -364,7 +365,10 @@ class MainActivity : Activity() {
     private fun trip(): View {
         val c = card()
         val col = Ui.col(this).apply { setPadding(dp(18), dp(16), dp(18), dp(16)) }
-        col.addView(Ui.label(this, "Viagem", pal))
+        val head = Ui.row(this)
+        head.addView(Ui.label(this, "Viagem", pal), Ui.lp(0, WRAP, 1f))
+        head.addView(Ui.text(this, "Carro ›", 12f, pal.accent, Fonts.medium))
+        col.addView(head, Ui.lp(MATCH, WRAP))
         route = RouteView(this, pal)
         col.addView(route, Ui.lp(MATCH, 0, 1f).apply { topMargin = dp(6) })
         val sp = Ui.row(this, Gravity.BOTTOM)
@@ -379,6 +383,8 @@ class MainActivity : Activity() {
         tvAvg = stat(stats, "Média", 1f)
         col.addView(stats)
         c.addView(col, Ui.flp(MATCH, MATCH))
+        c.setOnClickListener { open(ObdActivity::class.java) }
+        Ui.press(c, 0.98f)
         return c
     }
 

@@ -50,7 +50,31 @@ object Trip {
         } catch (_: SecurityException) { } catch (_: Exception) { }
     }
 
+    private var lastGpsMs = 0L
+    private var lastObdMs = 0L
+    /** Fonte da velocidade agora: "GPS", "OBD2" ou "". */
+    var source = ""; private set
+
+    /**
+     * Velocidade vinda do OBD2. Só vale quando o GPS está mudo (sem posição há 5 s):
+     * aí a distância é somada pela velocidade x tempo.
+     */
+    fun obdSpeed(kmh: Int?) {
+        val now = SystemClock.elapsedRealtime()
+        if (kmh == null) { lastObdMs = 0L; if (source == "OBD2") { source = ""; speedKmh = 0; emit() }; return }
+        if (now - lastGpsMs < 5000) { lastObdMs = now; return }
+        if (startMs == 0L) startMs = now
+        if (lastObdMs != 0L) {
+            val dt = (now - lastObdMs) / 1000.0
+            if (dt in 0.0..5.0 && kmh in 1..250) meters += kmh / 3.6 * dt
+        }
+        lastObdMs = now
+        source = "OBD2"
+        if (speedKmh != kmh) { speedKmh = kmh; emit() } else emit()
+    }
+
     private fun onFix(l: Location) {
+        lastGpsMs = SystemClock.elapsedRealtime(); source = "GPS"
         lastFix = l
         if (startMs == 0L) startMs = SystemClock.elapsedRealtime()
         speedKmh = if (l.hasSpeed()) (l.speed * 3.6f).toInt() else 0
@@ -121,7 +145,7 @@ class RouteView(ctx: Context, var pal: Palette, val thick: Float = 10f) : View(c
             c.drawPath(path, edge)
         } else {
             label.color = pal.muted; label.textSize = 13 * d
-            c.drawText("Aguardando GPS", width / 2f, height / 2f + 4 * d, label)
+            c.drawText(if (Trip.source == "OBD2") "Sem GPS · velocidade pelo OBD2" else "Aguardando GPS", width / 2f, height / 2f + 4 * d, label)
         }
         if (real) {
             done.color = pal.accent; done.strokeWidth = 4 * d

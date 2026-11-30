@@ -77,6 +77,12 @@
             android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
             android:windowSoftInputMode="adjustPan|stateHidden" />
+        <activity
+            android:name=".ObdActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
+            android:windowSoftInputMode="adjustPan|stateHidden" />
 
         <!-- avisos de ligação e de música do módulo Bluetooth -->
         <receiver android:name=".CallReceiver" android:exported="true">
