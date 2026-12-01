@@ -570,14 +570,16 @@ class MainActivity : Activity() {
         val ease = DecelerateInterpolator(2f)
         cards.forEach { it.alpha = 0f; it.translationY = dp(14).toFloat() }
         var gone = false
+        val sound = if (prefs.bootSound) IntroSound(this) else null
         val finish = {
             if (!gone) {
                 gone = true
+                sound?.fadeOut()
                 o.animate().alpha(0f).setDuration(600).withEndAction { root.removeView(o) }.start()
                 cards.forEachIndexed { i, v -> v.animate().alpha(1f).translationY(0f).setStartDelay(150L + i * 70L).setDuration(600).setInterpolator(ease).start() }
             }
         }
-        val intro = IntroView(this, Blueprint.load(this), greeting(), pal.glow) { h.post { finish() } }
+        val intro = IntroView(this, Blueprint.load(this), greeting(), pal.glow, { h.post { finish() } }, { sound?.start() })
         o.addView(intro, Ui.flp(MATCH, MATCH))
         o.setOnClickListener { intro.skip() }       // toque para pular
         return o
@@ -593,5 +595,53 @@ class GlowView(ctx: Context, private val color: Int, private val alphaMax: Int) 
     override fun onDraw(c: Canvas) {
         c.save(); c.scale(1f, height.toFloat() / width, width / 2f, height / 2f)
         c.drawCircle(width / 2f, height / 2f, width / 2f, p); c.restore()
+    }
+}
+
+/**
+ * Som da abertura (res/raw/intro_som.ogg, gerado por ferramentas/abertura/som.py).
+ * Pede o áudio só por instantes, deixando a música abaixar e voltar sozinha depois.
+ */
+class IntroSound(ctx: Context) {
+    private val am = ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+    private var mp: android.media.MediaPlayer? = runCatching {
+        val attrs = android.media.AudioAttributes.Builder()
+            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+        android.media.MediaPlayer.create(ctx, R.raw.intro_som, attrs, am.generateAudioSessionId())
+    }.getOrNull()
+    private val focus = android.media.AudioManager.OnAudioFocusChangeListener { }
+    private val h = android.os.Handler(android.os.Looper.getMainLooper())
+
+    fun start() {
+        val p = mp ?: return
+        @Suppress("DEPRECATION")
+        am.requestAudioFocus(focus, android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        p.setVolume(.85f, .85f)
+        p.setOnCompletionListener { release() }
+        runCatching { p.start() }.onFailure { release() }
+    }
+
+    /** Ao pular ou terminar: abaixa em ~0,5 s e solta o áudio. */
+    fun fadeOut() {
+        val p = mp ?: return
+        if (!runCatching { p.isPlaying }.getOrDefault(false)) return
+        var v = .85f
+        val step = object : Runnable {
+            override fun run() {
+                v -= .085f
+                if (v <= 0f || mp == null) { release(); return }
+                runCatching { p.setVolume(v, v) }
+                h.postDelayed(this, 50)
+            }
+        }
+        h.postDelayed(step, 50)
+    }
+
+    private fun release() {
+        mp?.let { runCatching { it.release() } }
+        mp = null
+        @Suppress("DEPRECATION")
+        am.abandonAudioFocus(focus)
     }
 }

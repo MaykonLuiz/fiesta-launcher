@@ -11,6 +11,7 @@ class Prefs(ctx: Context) {
     var theme: String get() = sp.getString("theme", "auto")!!; set(v) = sp.edit().putString("theme", v).apply()
     var accent: String get() = sp.getString("accent", "cruzeiro")!!; set(v) = sp.edit().putString("accent", v).apply()
     var bootAnim: Boolean get() = sp.getBoolean("boot", true); set(v) = sp.edit().putBoolean("boot", v).apply()
+    var bootSound: Boolean get() = sp.getBoolean("bootSound", true); set(v) = sp.edit().putBoolean("bootSound", v).apply()
     /** true = botão Home leva para o layout de fábrica (o Fiesta só repassa). */
     /** Enquadramento da foto: zoom (1 a 3) e centro (0 a 1). */
     var photoZoom: Float get() = sp.getFloat("pz", 1f); set(v) = sp.edit().putFloat("pz", v).apply()

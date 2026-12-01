@@ -239,6 +239,7 @@ class SettingsActivity : Activity() {
         }
         pane.addView(chips)
         setting("Animação de entrada", "Planta técnica do manual virando o Fiesta vermelho quando a central liga", toggle(prefs.bootAnim) { prefs.bootAnim = it })
+        setting("Som da entrada", "Traços do desenho e a partida do motor junto com a animação", toggle(prefs.bootSound) { prefs.bootSound = it })
         val photoBtns = Ui.row(this)
         photoBtns.addView(button("Trocar pelo celular") { photoDialog() })
         if (Photo.exists(this)) photoBtns.addView(button("Remover", false) {

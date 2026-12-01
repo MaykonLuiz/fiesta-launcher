@@ -82,6 +82,7 @@ class IntroView(
     private val greeting: String,
     private val accent: Int,
     private val onDone: () -> Unit,
+    private val onStart: () -> Unit = {},
 ) : View(ctx) {
 
     private val d = resources.displayMetrics.density
@@ -148,7 +149,7 @@ class IntroView(
     }
 
     override fun onDraw(c: Canvas) {
-        if (t0 == 0L) t0 = SystemClock.uptimeMillis()
+        if (t0 == 0L) { t0 = SystemClock.uptimeMillis(); onStart() }   // o som começa junto com o primeiro quadro
         val t = SystemClock.uptimeMillis() - t0
         val w = width.toFloat(); val h = height.toFloat()
 
