@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- equalizador do Android no som geral e nos players -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- agenda baixada do celular pelo módulo Bluetooth de fábrica -->
     <uses-permission android:name="com.nwd.bt.PHONEBOOK_READ" />
 
@@ -103,6 +105,14 @@
                 <action android:name="com.bt.ACTION_AVRCP_MUSIC_ID3" />
                 <action android:name="com.bt.ACTION_BT_MUSIC_PLAY" />
                 <action android:name="com.bt.ACTION_BT_MUSIC_PAUSE" />
+            </intent-filter>
+        </receiver>
+
+        <!-- players avisam quando começam a tocar; o equalizador entra no som deles -->
+        <receiver android:name=".EqSessionReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.media.action.OPEN_AUDIO_EFFECT_CONTROL_SESSION" />
+                <action android:name="android.media.action.CLOSE_AUDIO_EFFECT_CONTROL_SESSION" />
             </intent-filter>
         </receiver>
 
