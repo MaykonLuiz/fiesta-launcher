@@ -52,7 +52,10 @@ object Obd {
     private val main = Handler(Looper.getMainLooper())
     private val listeners = ArrayList<() -> Unit>()
     private val io = Any()
-    @Volatile private var socket: BluetoothSocket? = null
+    /** Conexão aberta: BluetoothSocket (clássico) ou BleLink (BLE). */
+    @Volatile private var socket: java.io.Closeable? = null
+    /** "Bluetooth" ou "BLE", para mostrar na tela. */
+    var transport = ""; private set
     @Volatile private var input: InputStream? = null
     @Volatile private var output: OutputStream? = null
     private var worker: Thread? = null
@@ -75,7 +78,7 @@ object Obd {
     @SuppressLint("MissingPermission")
     fun looksLikeObd(d: BluetoothDevice): Boolean {
         val n = (try { d.name } catch (_: Exception) { null }).orEmpty().uppercase()
-        return listOf("OBD", "ELM", "V-LINK", "VLINK", "VGATE", "KONNWEI", "SCAN", "CAN", "ICAR", "VIECAR", "CARISTA", "VEEPEAK", "BAFX", "KW9", "327")
+        return listOf("OBD", "ELM", "V-LINK", "VLINK", "VGATE", "KONNWEI", "SCAN", "CAN", "ICAR", "VIECAR", "CARISTA", "VEEPEAK", "BAFX", "KW9", "327", "BLE")
             .any { n.contains(it) }
     }
 
@@ -122,7 +125,7 @@ object Obd {
             if (opened) {
                 if (init()) {
                     wait = 4000L; misses = 0
-                    setStatus(State.ON, "Conectado · ${protoName(protocol)}")
+                    setStatus(State.ON, "Conectado · ${protoName(protocol)} · $transport")
                     poll()
                 } else carSilent = true
             }
@@ -145,6 +148,28 @@ object Obd {
     @SuppressLint("MissingPermission")
     private fun open(dev: BluetoothDevice): Boolean {
         try { BluetoothAdapter.getDefaultAdapter()?.cancelDiscovery() } catch (_: Exception) { }
+        val type = try { dev.type } catch (_: Exception) { BluetoothDevice.DEVICE_TYPE_UNKNOWN }
+        // Adaptador BLE (sem senha, como o Car Scanner usa): vai direto pelo BLE.
+        // Também quando já conectou por BLE antes (o tipo some da memória do Android depois de reiniciar).
+        val ble = type == BluetoothDevice.DEVICE_TYPE_LE || prefs(app).getBoolean("ble", false)
+        if (ble && openBle(dev)) { prefs(app).edit().putBoolean("ble", true).apply(); return true }
+        if (type == BluetoothDevice.DEVICE_TYPE_LE) return false
+        if (openClassic(dev)) { prefs(app).edit().putBoolean("ble", false).apply(); return true }
+        // tipo desconhecido ou duplo: tenta BLE também
+        if (!ble && wanted && openBle(dev)) { prefs(app).edit().putBoolean("ble", true).apply(); return true }
+        return false
+    }
+
+    private fun openBle(dev: BluetoothDevice): Boolean {
+        if (!wanted) return false
+        val l = BleLink.open(app, dev) ?: return false
+        synchronized(io) { socket = l; input = l.input; output = l.output }
+        transport = "BLE"
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openClassic(dev: BluetoothDevice): Boolean {
         val tries = listOf<() -> BluetoothSocket>(
             { dev.createRfcommSocketToServiceRecord(SPP) },
             { dev.createInsecureRfcommSocketToServiceRecord(SPP) },
@@ -155,6 +180,7 @@ object Obd {
             try {
                 val s = t(); s.connect()
                 synchronized(io) { socket = s; input = s.inputStream; output = s.outputStream }
+                transport = "Bluetooth"
                 return true
             } catch (_: Exception) { closeSocket() }
         }

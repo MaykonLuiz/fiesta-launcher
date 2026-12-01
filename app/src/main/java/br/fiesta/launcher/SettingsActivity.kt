@@ -567,8 +567,10 @@ class SettingsActivity : Activity() {
     // ---------- Som
 
     private fun som() {
-        title("Som", "O equalizador fica no chip de áudio da central. Nesta versão, o ajuste abre a tela de fábrica.")
-        setting("Equalizador e balanço", "Grave, médio, agudo, subwoofer e posição do som",
+        title("Som")
+        setting("Equalizador", "5 faixas e predefinições (Grave, Rock, Pop, Voz…)",
+            button("Abrir") { startActivity(Intent(this, EqActivity::class.java)) })
+        setting("Balanço, subwoofer e chip de som", "Ajustes avançados na tela de fábrica",
             button("Abrir", false) { Apps.open(this, Apps.AUDIO, name = "Ajuste de áudio") })
     }
 

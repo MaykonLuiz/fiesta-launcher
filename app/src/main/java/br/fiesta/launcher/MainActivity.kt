@@ -114,6 +114,7 @@ class MainActivity : Activity() {
         BtLink.connect(this)
         Obd.autoConnect(this)
         ButtonLight.restore(this)
+        Eq.restore(this)
         Clock.check(this)
     }
 

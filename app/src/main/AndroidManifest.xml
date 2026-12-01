@@ -78,6 +78,11 @@
             android:screenOrientation="sensorLandscape"
             android:windowSoftInputMode="adjustPan|stateHidden" />
         <activity
+            android:name=".EqActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape" />
+        <activity
             android:name=".ObdActivity"
             android:exported="false"
             android:launchMode="singleTask"

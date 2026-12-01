@@ -239,6 +239,10 @@ class ObdActivity : Screen() {
                     @Suppress("DEPRECATION") val d = i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
                     found[d.address] = d; fillPicker()
                 }
+                // adaptador "dormindo" às vezes só aparece depois de algumas rodadas de busca
+                BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                    if (--scanRounds > 0 && picker?.isShowing == true) try { BluetoothAdapter.getDefaultAdapter()?.startDiscovery() } catch (_: Exception) { }
+                }
                 BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
                     @Suppress("DEPRECATION") val d = i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
                     if (d.bondState == BluetoothDevice.BOND_BONDED && Obd.looksLikeObd(d)) { use(d); return }
@@ -256,7 +260,8 @@ class ObdActivity : Screen() {
         val d = Dialog(this); d.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val box = Ui.col(this).apply { background = Ui.round(pal.panel, dp(20).toFloat(), dp(1), pal.line); setPadding(dp(24), dp(20), dp(24), dp(18)) }
         box.addView(Ui.text(this, "Escolher o adaptador OBD2", 20f, pal.text, Fonts.light))
-        box.addView(Ui.text(this, "Ligue a ignição com o adaptador encaixado. Se pedir senha, normalmente é 1234 ou 0000.\n" +
+        box.addView(Ui.text(this, "Ligue a ignição com o adaptador encaixado e toque em Procurar. Adaptador \"Bluetooth LE\" conecta sem senha; " +
+            "o comum pode pedir 1234 ou 0000.\n" +
             "Importante: o adaptador só aceita UM aparelho por vez. Feche o Car Scanner (ou desligue o Bluetooth do celular) antes de procurar, senão ele não aparece para a central.", 13f, pal.muted),
             Ui.lp(MATCH, WRAP).apply { topMargin = dp(6) })
         val sc = ScrollView(this)
@@ -265,12 +270,15 @@ class ObdActivity : Screen() {
         box.addView(sc, Ui.lp(MATCH, dp(280)).apply { topMargin = dp(12) })
         val acts = Ui.row(this, Gravity.END or Gravity.CENTER_VERTICAL)
         acts.addView(chip("Fechar") { d.dismiss() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(10) })
-        acts.addView(chip("Procurar", true) { found.clear(); bt.cancelDiscovery(); bt.startDiscovery(); toast("Procurando por 12 segundos"); fillPicker() })
+        acts.addView(chip("Digitar endereço") { addressDialog() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(10) })
+        acts.addView(chip("Procurar", true) { found.clear(); scanRounds = 3; bt.cancelDiscovery(); bt.startDiscovery(); startBleScan(bt); toast("Procurando por até 40 segundos"); fillPicker() })
         box.addView(acts, Ui.lp(MATCH, WRAP).apply { topMargin = dp(12) })
         d.setContentView(box, LinearLayout.LayoutParams(dp(560), WRAP))
         d.window?.setBackgroundDrawable(ColorDrawable(0))
-        d.setOnDismissListener { try { unregisterReceiver(scanReceiver) } catch (_: Exception) { }; try { bt.cancelDiscovery() } catch (_: Exception) { }; picker = null }
-        registerReceiver(scanReceiver, IntentFilter().apply { addAction(BluetoothDevice.ACTION_FOUND); addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED) })
+        d.setOnDismissListener { try { unregisterReceiver(scanReceiver) } catch (_: Exception) { }; try { bt.cancelDiscovery() } catch (_: Exception) { }; stopBleScan(bt); picker = null }
+        registerReceiver(scanReceiver, IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_FOUND); addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED); addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+        })
         picker = d
         fillPicker()
         d.show()
@@ -286,7 +294,10 @@ class ObdActivity : Screen() {
         for (d in bonded) list.addView(deviceRow(d, if (Obd.looksLikeObd(d)) "Parece um OBD2 · toque para usar" else "Toque para usar") { use(d) })
         list.addView(Ui.label(this, "Por perto", pal), Ui.lp(WRAP, WRAP).apply { topMargin = dp(12) })
         if (near.isEmpty()) list.addView(Ui.text(this, "Toque em Procurar.", 13f, pal.muted).apply { setPadding(0, dp(6), 0, dp(6)) })
-        for (d in near) list.addView(deviceRow(d, if (d.bondState == BluetoothDevice.BOND_BONDING) "Pareando…" else "Toque para parear") {
+        for (d in near) list.addView(
+            if (d.type == BluetoothDevice.DEVICE_TYPE_LE)
+                deviceRow(d, "Bluetooth LE · sem senha · toque para usar") { bt.cancelDiscovery(); stopBleScan(bt); use(d) }
+            else deviceRow(d, if (d.bondState == BluetoothDevice.BOND_BONDING) "Pareando…" else "Toque para parear") {
             bt.cancelDiscovery(); d.createBond(); toast("Pareando. Se pedir senha, use 1234 ou 0000.")
         })
     }
@@ -302,6 +313,68 @@ class ObdActivity : Screen() {
         r.setOnClickListener { click() }
         Ui.press(r, 0.98f)
         return r
+    }
+
+    private var scanRounds = 0
+
+    /**
+     * Busca de adaptadores BLE ("Bluetooth 4.0"). Eles não aparecem na busca comum e não pedem senha:
+     * é assim que o Car Scanner do celular conecta sem digitar nada.
+     */
+    private val bleCb = object : android.bluetooth.le.ScanCallback() {
+        override fun onScanResult(callbackType: Int, r: android.bluetooth.le.ScanResult) {
+            val dev = r.device ?: return
+            val named = !dev.name.isNullOrBlank() || !r.scanRecord?.deviceName.isNullOrBlank()
+            if (!named) return                       // BLE tem muita coisa sem nome por perto (relógios, sensores)
+            if (found.put(dev.address, dev) == null) runOnUiThread { fillPicker() }
+        }
+    }
+    private val bleStop = Runnable { stopBleScan(BluetoothAdapter.getDefaultAdapter()) }
+
+    private fun startBleScan(bt: BluetoothAdapter) {
+        try { bt.bluetoothLeScanner?.startScan(bleCb) } catch (_: Exception) { return }
+        window.decorView.removeCallbacks(bleStop)
+        window.decorView.postDelayed(bleStop, 40_000)
+    }
+
+    private fun stopBleScan(bt: BluetoothAdapter?) {
+        try { bt?.bluetoothLeScanner?.stopScan(bleCb) } catch (_: Exception) { }
+    }
+
+    /**
+     * Conectar direto pelo endereço, sem precisar achar na busca. É assim que o Car Scanner "acorda" o adaptador:
+     * muitos ELM327 dormem e param de aparecer na busca, mas atendem quem chama direto pelo endereço.
+     * Na primeira vez o Android pede a senha (1234 ou 0000).
+     */
+    private fun addressDialog() {
+        val d = Dialog(this); d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val box = Ui.col(this).apply { background = Ui.round(pal.panel, dp(20).toFloat(), dp(1), pal.line); setPadding(dp(26), dp(22), dp(26), dp(20)) }
+        box.addView(Ui.text(this, "Endereço do adaptador", 20f, pal.text, Fonts.light))
+        box.addView(Ui.text(this, "No celular: Configurações > Bluetooth > engrenagem do adaptador (OBDII) mostra o endereço, " +
+            "algo como 00:1D:A5:68:98:8B. Desconecte o Car Scanner antes.", 13f, pal.muted), Ui.lp(MATCH, WRAP).apply { topMargin = dp(6) })
+        val input = android.widget.EditText(this).apply {
+            hint = "00:00:00:00:00:00"; setHintTextColor(pal.muted); setTextColor(pal.text); textSize = 20f
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            background = Ui.round(pal.panel2, dp(12).toFloat(), dp(1), pal.line); setPadding(dp(14), dp(12), dp(14), dp(12))
+            setText(Obd.savedAddress(this@ObdActivity))
+        }
+        box.addView(input, Ui.lp(MATCH, WRAP).apply { topMargin = dp(14) })
+        val acts = Ui.row(this, Gravity.END or Gravity.CENTER_VERTICAL)
+        acts.addView(chip("Cancelar") { d.dismiss() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(10) })
+        acts.addView(chip("Conectar", true) {
+            // aceita com ou sem ":" e em minúsculas
+            val hex = input.text.toString().uppercase().filter { it in "0123456789ABCDEF" }
+            if (hex.length != 12) { toast("O endereço tem 12 letras/números (ex.: 00:1D:A5:68:98:8B)"); return@chip }
+            val addr = hex.chunked(2).joinToString(":")
+            if (!BluetoothAdapter.checkBluetoothAddress(addr)) { toast("Endereço inválido"); return@chip }
+            d.dismiss(); picker?.dismiss()
+            Obd.connect(this, addr)
+            toast("Chamando o adaptador $addr")
+        })
+        box.addView(acts, Ui.lp(MATCH, WRAP).apply { topMargin = dp(18) })
+        d.setContentView(box, LinearLayout.LayoutParams(dp(560), WRAP))
+        d.window?.setBackgroundDrawable(ColorDrawable(0))
+        d.show()
     }
 
     private fun use(d: BluetoothDevice) {
