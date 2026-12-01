@@ -73,17 +73,39 @@ object RadioLink {
 
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(n: ComponentName?, b: IBinder?) {
-            remote = b; connected = true
+            remote = b; connected = true; restarting = false
+            try { b?.linkToDeath({ onDied() }, 0) } catch (_: Throwable) { }
             worker.execute {
                 transact(remote, DESC, 24, { it.writeStrongBinder(callback) })
                 refreshNow()
             }
         }
-        override fun onServiceDisconnected(n: ComponentName?) { remote = null; connected = false; emit() }
+        override fun onServiceDisconnected(n: ComponentName?) { onDied() }
+    }
+
+    /** true enquanto o serviço do rádio (FM_Service) caiu e estamos religando. */
+    var restarting = false; private set
+
+    /**
+     * O FM_Service de fábrica pode cair ("FM_Service parou"). Antes o launcher ficava falando com o serviço morto
+     * e nenhum botão funcionava. Agora: descarta a conexão e religa sozinho depois de 2 s.
+     */
+    private fun onDied() {
+        if (remote == null && restarting) return
+        remote = null; connected = false; restarting = true; scanning = false
+        emit()
+        main.postDelayed({
+            val c = appCtx ?: return@postDelayed
+            try { c.unbindService(conn) } catch (_: Throwable) { }
+            bound = false
+            connect(c)
+        }, 2000)
     }
 
     private var bound = false
+    private var appCtx: Context? = null
     fun connect(ctx: Context): Boolean {
+        appCtx = ctx.applicationContext
         if (bound) { refresh(); return true }
         bound = try {
             ctx.applicationContext.bindService(Intent("com.nwd.radio.service.ACTION_RADIO_SERVICE").setPackage(PKG), conn, Context.BIND_AUTO_CREATE)
@@ -110,16 +132,52 @@ object RadioLink {
         return out
     }
 
-    private fun cmd(code: Int, write: (Parcel) -> Unit = {}) = worker.execute { transact(remote, DESC, code, write); refreshNow() }
+    /**
+     * Um comando por vez, com intervalo. O serviço chama o chip do rádio (código nativo) e cai se receber
+     * comandos encavalados (ex.: trocar estação enquanto ainda está buscando). Por isso:
+     *  - espera 350 ms entre comandos;
+     *  - não manda nada enquanto o serviço está religando;
+     *  - durante uma busca, só aceita parar/buscar de novo (não sintoniza por cima).
+     */
+    private var lastCmd = 0L
+    private fun cmd(code: Int, write: (Parcel) -> Unit = {}): Boolean {
+        if (remote == null) return false
+        worker.execute {
+            val wait = 350 - (android.os.SystemClock.uptimeMillis() - lastCmd)
+            if (wait > 0) android.os.SystemClock.sleep(wait)
+            transact(remote, DESC, code, write)
+            lastCmd = android.os.SystemClock.uptimeMillis()
+            android.os.SystemClock.sleep(250)
+            refreshNow()
+        }
+        return true
+    }
+
+    val ready get() = remote != null && !restarting
 
     /** Procura a próxima estação com sinal (true = para frente). */
     fun seek(up: Boolean) = cmd(3) { it.writeInt(if (up) 1 else 0) }
-    /** Ajuste fino de um passo. */
+
+    /** Ajuste fino: junta toques rápidos num comando só (vai direto para a frequência final). */
+    private var stepTarget = 0
+    private val stepSend = Runnable { val f = stepTarget; stepTarget = 0; if (f > 0) tune(Station(band, f)) }
     fun step(up: Boolean) {
-        if (freq <= 0) return
-        tune(Station(band, freq + if (up) 10 else -10))   // FM: 0,1 MHz · AM: 10 kHz
+        if (freq <= 0 || scanning) return
+        val fm = isFm(freq)
+        val base = if (stepTarget > 0) stepTarget else freq
+        val (lo, hi) = if (fm) 8750 to 10800 else 530 to 1710
+        stepTarget = (base + if (up) 10 else -10).let { if (it > hi) lo else if (it < lo) hi else it }   // FM: 0,1 MHz · AM: 10 kHz
+        freq = stepTarget; emit()
+        main.removeCallbacks(stepSend); main.postDelayed(stepSend, 450)
     }
-    fun tune(st: Station) = cmd(1) { it.writeInt(st.freq); it.writeByte(st.band.toByte()); it.writeInt(0) }
+
+    fun tune(st: Station): Boolean {
+        if (scanning || st.freq <= 0) return false
+        // fora da faixa o chip pode travar
+        val ok = if (isFm(st.freq)) st.freq in 8750..10800 else st.freq in 530..1710
+        if (!ok) return false
+        return cmd(1) { it.writeInt(st.freq); it.writeByte(st.band.toByte()); it.writeInt(0) }
+    }
     fun changeBand() = cmd(5)
     /** Busca e grava automaticamente as melhores estações. */
     fun autoStore() = cmd(6)
@@ -131,7 +189,20 @@ object RadioLink {
      */
     fun takeAudio(ctx: Context) {
         try { ctx.sendBroadcast(Intent("com.nwd.action.ACTION_REQUEST_CHANGE_SOURCE").putExtra("extra_source_id", 4.toByte())) } catch (_: Throwable) { }
+        on = true; tookAt = android.os.SystemClock.elapsedRealtime()
     }
+
+    /** Desliga o som do rádio: devolve a fonte de som para o Android (SOURCE_ANDROID = 0), pelo mesmo aviso. */
+    fun release(ctx: Context) {
+        try { ctx.sendBroadcast(Intent("com.nwd.action.ACTION_REQUEST_CHANGE_SOURCE").putExtra("extra_source_id", 0.toByte())) } catch (_: Throwable) { }
+        on = false
+    }
+
+    /** O launcher pediu o som do rádio (e não desligou depois). */
+    var on = false; private set
+    private var tookAt = 0L
+    /** Já pedimos o som há pouco: não repete a cada vez que a tela abre (repetir pode derrubar o serviço). */
+    fun recentlyTaken() = on && android.os.SystemClock.elapsedRealtime() - tookAt < 30 * 60_000L
 
     fun isFm(f: Int) = f <= 0 || f >= 3000
     /** 9850 → "98,5"; 1000 → "1000". */

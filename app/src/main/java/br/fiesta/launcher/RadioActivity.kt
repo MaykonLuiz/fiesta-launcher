@@ -62,18 +62,20 @@ class RadioActivity : Screen() {
         tvRt = Ui.text(this, "", 14f, pal.muted).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MARQUEE; isSelected = true; marqueeRepeatLimit = -1 }
         lc.addView(tvRt, Ui.lp(MATCH, WRAP))
 
-        dial = DialView(this, pal) { f -> RadioLink.tune(Station(RadioLink.band, f)) }
+        dial = DialView(this, pal) { f -> if (check()) RadioLink.tune(Station(RadioLink.band, f)) }
         lc.addView(dial, Ui.lp(MATCH, 0, 1f).apply { topMargin = dp(8) })
 
         val ctr = Ui.row(this, Gravity.CENTER)
-        ctr.addView(roundButton("prev", 54, pal.panel2, pal.text) { RadioLink.seek(false) })
-        ctr.addView(stepButton("−") { RadioLink.step(false) }, Ui.lp(dp(54), dp(54)).apply { leftMargin = dp(14) })
-        val power = roundButton("radio", 66, pal.accent, pal.onAccent, 28) { takeAudio(); toast("Som do rádio ativado") }
+        ctr.addView(roundButton("prev", 54, pal.panel2, pal.text) { if (check()) RadioLink.seek(false) })
+        ctr.addView(stepButton("−") { if (check()) RadioLink.step(false) }, Ui.lp(dp(54), dp(54)).apply { leftMargin = dp(14) })
+        val power = roundButton("radio", 66, pal.accent, pal.onAccent, 28) {
+            if (RadioLink.on) { RadioLink.release(this); toast("Rádio desligado") } else { takeAudio(); toast("Rádio ligado") }
+        }
         // segurar: último recurso, abre o rádio de fábrica de propósito
         power.setOnLongClickListener { Apps.open(this, Apps.RADIO, name = "Rádio de fábrica"); true }
         ctr.addView(power, Ui.lp(dp(66), dp(66)).apply { leftMargin = dp(18); rightMargin = dp(18) })
-        ctr.addView(stepButton("+") { RadioLink.step(true) }, Ui.lp(dp(54), dp(54)).apply { rightMargin = dp(14) })
-        ctr.addView(roundButton("next", 54, pal.panel2, pal.text) { RadioLink.seek(true) })
+        ctr.addView(stepButton("+") { if (check()) RadioLink.step(true) }, Ui.lp(dp(54), dp(54)).apply { rightMargin = dp(14) })
+        ctr.addView(roundButton("next", 54, pal.panel2, pal.text) { if (check()) RadioLink.seek(true) })
         lc.addView(ctr, Ui.lp(MATCH, WRAP).apply { topMargin = dp(8) })
         left.addView(lc, Ui.flp(MATCH, MATCH))
         row.addView(left, Ui.lp(0, MATCH, 1.35f))
@@ -88,8 +90,9 @@ class RadioActivity : Screen() {
         presetGrid = GridLayout(this).apply { columnCount = 2 }
         rc.addView(presetGrid, Ui.lp(MATCH, 0, 1f).apply { topMargin = dp(12) })
         val actions = Ui.row(this)
-        actions.addView(chip("FM / AM") { RadioLink.changeBand() }, Ui.lp(0, WRAP, 1f))
-        actions.addView(chip("Buscar estações") { RadioLink.autoStore(); toast("Buscando estações, aguarde") }, Ui.lp(0, WRAP, 1.4f).apply { leftMargin = dp(8) })
+        actions.addView(chip("FM / AM") { if (check()) RadioLink.changeBand() }, Ui.lp(0, WRAP, 1f))
+        actions.addView(chip("Buscar") { if (check()) { RadioLink.autoStore(); toast("Buscando estações, aguarde") } }, Ui.lp(0, WRAP, 1f).apply { leftMargin = dp(8) })
+        actions.addView(chip("Desligar") { RadioLink.release(this); toast("Rádio desligado") }, Ui.lp(0, WRAP, 1f).apply { leftMargin = dp(8) })
         rc.addView(actions, Ui.lp(MATCH, WRAP).apply { topMargin = dp(10) })
         right.addView(rc, Ui.flp(MATCH, MATCH))
         row.addView(right, Ui.lp(0, MATCH, 1f).apply { leftMargin = dp(14) })
@@ -108,9 +111,17 @@ class RadioActivity : Screen() {
         RadioLink.listen(listener)
         if (!RadioLink.connect(this)) tvStatus.text = "Serviço do rádio não encontrado"
         resumed = true
-        // acabamos de voltar por cima da tela de fábrica: o som já é do rádio, não pede de novo (evita vai e volta)
-        if (android.os.SystemClock.uptimeMillis() - bouncedAt > 10_000) takeAudio()
+        // Só pede o som do rádio se ainda não pediu há pouco: repetir a troca de fonte a cada vez que a tela abre
+        // pode derrubar o FM_Service. Também não pede se acabamos de voltar por cima da tela de fábrica.
+        if (!RadioLink.recentlyTaken() && android.os.SystemClock.uptimeMillis() - bouncedAt > 10_000) takeAudio()
         render()
+    }
+
+    /** Avisa em vez de mandar comando quando o serviço do rádio está religando. */
+    private fun check(): Boolean {
+        if (RadioLink.ready) return true
+        toast(if (RadioLink.restarting) "O rádio está reiniciando, aguarde uns segundos" else "Conectando ao rádio…")
+        return false
     }
 
     override fun onPause() { super.onPause(); resumed = false; RadioLink.unlisten(listener); h.removeCallbacksAndMessages(null) }
@@ -149,6 +160,7 @@ class RadioActivity : Screen() {
         tvPs.text = RadioLink.ps
         tvRt.text = RadioLink.rt
         tvStatus.text = when {
+            RadioLink.restarting -> "Rádio reiniciando…"
             RadioLink.scanning -> "Buscando…"
             RadioLink.stereo -> "Estéreo"
             !RadioLink.connected -> "Conectando ao rádio…"
@@ -177,8 +189,8 @@ class RadioActivity : Screen() {
             cell.addView(Ui.text(this, "${i + 1}", 11f, if (on) pal.accent else pal.muted, Fonts.medium))
             cell.addView(Ui.text(this, if (st == null || st.freq <= 0) "vazio" else RadioLink.number(st.freq), 24f, if (st == null) pal.muted else pal.text, Fonts.light))
             if (st != null && st.name.isNotBlank()) cell.addView(Ui.text(this, st.name, 11f, pal.muted).apply { maxLines = 1 })
-            cell.setOnClickListener { if (st != null && st.freq > 0) RadioLink.tune(st) }
-            cell.setOnLongClickListener { RadioLink.savePreset(i); toast("Memória ${i + 1} gravada"); true }
+            cell.setOnClickListener { if (st != null && st.freq > 0 && check()) RadioLink.tune(st) }
+            cell.setOnLongClickListener { if (check()) { RadioLink.savePreset(i); toast("Memória ${i + 1} gravada") }; true }
             Ui.press(cell, 0.96f)
             presetGrid.addView(cell, GridLayout.LayoutParams(GridLayout.spec(i / 2, 1f), GridLayout.spec(i % 2, 1f)).apply {
                 width = w - dp(6); height = 0; setMargins(dp(3), dp(3), dp(3), dp(3))

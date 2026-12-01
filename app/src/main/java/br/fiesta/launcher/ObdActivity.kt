@@ -242,6 +242,7 @@ class ObdActivity : Screen() {
                 // adaptador "dormindo" às vezes só aparece depois de algumas rodadas de busca
                 BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
                     if (--scanRounds > 0 && picker?.isShowing == true) try { BluetoothAdapter.getDefaultAdapter()?.startDiscovery() } catch (_: Exception) { }
+                    else { classicDone = true; if (bleDone) endSearch() }
                 }
                 BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
                     @Suppress("DEPRECATION") val d = i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
@@ -260,10 +261,12 @@ class ObdActivity : Screen() {
         val d = Dialog(this); d.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val box = Ui.col(this).apply { background = Ui.round(pal.panel, dp(20).toFloat(), dp(1), pal.line); setPadding(dp(24), dp(20), dp(24), dp(18)) }
         box.addView(Ui.text(this, "Escolher o adaptador OBD2", 20f, pal.text, Fonts.light))
-        box.addView(Ui.text(this, "Ligue a ignição com o adaptador encaixado e toque em Procurar. Adaptador \"Bluetooth LE\" conecta sem senha; " +
-            "o comum pode pedir 1234 ou 0000.\n" +
-            "Importante: o adaptador só aceita UM aparelho por vez. Feche o Car Scanner (ou desligue o Bluetooth do celular) antes de procurar, senão ele não aparece para a central.", 13f, pal.muted),
+        box.addView(Ui.text(this, "Ignição ligada e adaptador encaixado. A busca começa sozinha; toque no adaptador quando ele aparecer " +
+            "(a senha 1234/0000 é respondida automaticamente).\n" +
+            "Importante: o adaptador só aceita UM aparelho por vez. Toque em DESCONECTAR no Car Scanner (ou desligue o Bluetooth do celular) antes.", 13f, pal.muted),
             Ui.lp(MATCH, WRAP).apply { topMargin = dp(6) })
+        searchLine = Ui.text(this, "", 13f, pal.accent, Fonts.medium)
+        box.addView(searchLine, Ui.lp(MATCH, WRAP).apply { topMargin = dp(8) })
         val sc = ScrollView(this)
         pickerList = Ui.col(this)
         sc.addView(pickerList, FrameLayout.LayoutParams(MATCH, WRAP))
@@ -271,7 +274,7 @@ class ObdActivity : Screen() {
         val acts = Ui.row(this, Gravity.END or Gravity.CENTER_VERTICAL)
         acts.addView(chip("Fechar") { d.dismiss() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(10) })
         acts.addView(chip("Digitar endereço") { addressDialog() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(10) })
-        acts.addView(chip("Procurar", true) { found.clear(); scanRounds = 3; bt.cancelDiscovery(); bt.startDiscovery(); startBleScan(bt); toast("Procurando por até 40 segundos"); fillPicker() })
+        acts.addView(chip("Procurar de novo", true) { startSearch(bt) })
         box.addView(acts, Ui.lp(MATCH, WRAP).apply { topMargin = dp(12) })
         d.setContentView(box, LinearLayout.LayoutParams(dp(560), WRAP))
         d.window?.setBackgroundDrawable(ColorDrawable(0))
@@ -282,6 +285,56 @@ class ObdActivity : Screen() {
         picker = d
         fillPicker()
         d.show()
+        startSearch(bt)
+    }
+
+    // ------------------------------------------------------------------ busca com diagnóstico
+    private var searchLine: TextView? = null
+    private var searching = false
+    private var searched = false
+    private var classicDone = true
+    private var bleDone = true
+    private var searchNote = ""
+
+    private fun hasLocation() = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    private fun locationOn() = try {
+        android.provider.Settings.Secure.getInt(contentResolver, android.provider.Settings.Secure.LOCATION_MODE) != 0
+    } catch (_: Exception) { true }
+
+    /**
+     * Procura clássico + BLE e mostra o que está acontecendo. Desde o Android 6 a busca Bluetooth só devolve
+     * resultados com a permissão de localização: sem ela, a busca "funciona" mas volta vazia, sem aviso.
+     */
+    private fun startSearch(bt: BluetoothAdapter) {
+        if (!hasLocation()) {
+            searchLine?.text = "Falta permitir \"localização\": o Android exige isso para procurar aparelhos Bluetooth. Toque em Permitir na janela."
+            requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION), 7)
+            return
+        }
+        found.clear(); scanRounds = 3
+        try { bt.cancelDiscovery() } catch (_: Exception) { }
+        val classicOk = try { bt.startDiscovery() } catch (_: Exception) { false }
+        val bleOk = startBleScan(bt)
+        classicDone = !classicOk; bleDone = !bleOk
+        searching = classicOk || bleOk; searched = true
+        searchNote = when {
+            !classicOk && !bleOk -> "A central recusou a busca Bluetooth. Desligue e ligue o Bluetooth em Ajustes e tente de novo."
+            !classicOk -> "Busca comum recusada pela central; procurando só Bluetooth LE."
+            !bleOk -> "Busca Bluetooth LE indisponível; procurando só a comum."
+            !locationOn() -> "Localização da central desligada: adaptadores Bluetooth LE podem não aparecer."
+            else -> ""
+        }
+        fillPicker()
+    }
+
+    private fun endSearch() { searching = false; if (picker?.isShowing == true) fillPicker() }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 7) return
+        val bt = BluetoothAdapter.getDefaultAdapter() ?: return
+        if (hasLocation()) startSearch(bt)
+        else searchLine?.text = "Sem a permissão de localização o Android não deixa procurar. Ative em Configurações > Apps > Fiesta Launcher > Permissões."
     }
 
     private fun fillPicker() {
@@ -293,13 +346,19 @@ class ObdActivity : Screen() {
         list.addView(Ui.label(this, "Pareados", pal))
         for (d in bonded) list.addView(deviceRow(d, if (Obd.looksLikeObd(d)) "Parece um OBD2 · toque para usar" else "Toque para usar") { use(d) })
         list.addView(Ui.label(this, "Por perto", pal), Ui.lp(WRAP, WRAP).apply { topMargin = dp(12) })
-        if (near.isEmpty()) list.addView(Ui.text(this, "Toque em Procurar.", 13f, pal.muted).apply { setPadding(0, dp(6), 0, dp(6)) })
-        for (d in near) list.addView(
-            if (d.type == BluetoothDevice.DEVICE_TYPE_LE)
-                deviceRow(d, "Bluetooth LE · sem senha · toque para usar") { bt.cancelDiscovery(); stopBleScan(bt); use(d) }
-            else deviceRow(d, if (d.bondState == BluetoothDevice.BOND_BONDING) "Pareando…" else "Toque para parear") {
-            bt.cancelDiscovery(); d.createBond(); toast("Pareando. Se pedir senha, use 1234 ou 0000.")
+        if (near.isEmpty()) list.addView(Ui.text(this, when {
+            searching -> "Procurando… nada ainda."
+            searched -> "Nada encontrado. Confira: ignição ligada, luz do adaptador acesa e o celular DESCONECTADO do adaptador (Car Scanner > Desconectar)."
+            else -> "Toque em Procurar."
+        }, 13f, pal.muted).apply { setPadding(0, dp(6), 0, dp(6)) })
+        // Bluetooth comum: toque conecta direto; se precisar parear, a senha é respondida sozinha (Obd.kt)
+        for (d in near) list.addView(deviceRow(d,
+            if (d.type == BluetoothDevice.DEVICE_TYPE_LE) "Bluetooth LE · toque para usar" else "Toque para usar") {
+            try { bt.cancelDiscovery() } catch (_: Exception) { }; stopBleScan(bt); use(d)
         })
+        searchLine?.text = (if (searching) "Procurando… ${found.size} aparelho(s) encontrado(s)" else if (searched) "Busca terminou · ${found.size} aparelho(s)" else "") +
+            (if (searchNote.isNotEmpty()) "\n$searchNote" else "")
+        searchLine?.setTextColor(if (searchNote.isNotEmpty()) 0xFFF5A524.toInt() else pal.accent)
     }
 
     private fun deviceRow(d: BluetoothDevice, sub: String, click: () -> Unit): View {
@@ -329,12 +388,14 @@ class ObdActivity : Screen() {
             if (found.put(dev.address, dev) == null) runOnUiThread { fillPicker() }
         }
     }
-    private val bleStop = Runnable { stopBleScan(BluetoothAdapter.getDefaultAdapter()) }
+    private val bleStop = Runnable { stopBleScan(BluetoothAdapter.getDefaultAdapter()); bleDone = true; if (classicDone) endSearch() }
 
-    private fun startBleScan(bt: BluetoothAdapter) {
-        try { bt.bluetoothLeScanner?.startScan(bleCb) } catch (_: Exception) { return }
+    private fun startBleScan(bt: BluetoothAdapter): Boolean {
+        val s = bt.bluetoothLeScanner ?: return false
+        try { s.startScan(bleCb) } catch (_: Exception) { return false }
         window.decorView.removeCallbacks(bleStop)
         window.decorView.postDelayed(bleStop, 40_000)
+        return true
     }
 
     private fun stopBleScan(bt: BluetoothAdapter?) {
@@ -395,10 +456,41 @@ class ObdActivity : Screen() {
         } else box.addView(body, Ui.lp(MATCH, WRAP).apply { topMargin = dp(10) })
         val acts = Ui.row(this, Gravity.END or Gravity.CENTER_VERTICAL)
         if (danger) acts.addView(chip("Cancelar") { d.dismiss() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(10) })
-        acts.addView(if (danger) dangerChip(okLabel) { d.dismiss(); ok() } else chip(okLabel, true) { d.dismiss(); ok() })
+        acts.addView(if (danger) holdChip(okLabel) { d.dismiss(); ok() } else chip(okLabel, true) { d.dismiss(); ok() })
         box.addView(acts, Ui.lp(MATCH, WRAP).apply { topMargin = dp(18) })
         d.setContentView(box, LinearLayout.LayoutParams(dp(560), WRAP))
         d.window?.setBackgroundDrawable(ColorDrawable(0))
         d.show()
+    }
+
+    /**
+     * Botão de ação perigosa: só dispara se for SEGURADO por 3 segundos (mostra a contagem).
+     * Um toque rápido ou acidental nunca apaga nada.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun holdChip(label: String, action: () -> Unit): TextView {
+        val idle = "Segure 3 s: $label"
+        val t = dangerChip(idle) { }
+        t.setOnClickListener(null)
+        val h = android.os.Handler(android.os.Looper.getMainLooper())
+        var left = 3
+        val tick = object : Runnable {
+            override fun run() {
+                if (left <= 0) { t.text = idle; action(); return }
+                t.text = "Continue segurando… $left"
+                left--
+                h.postDelayed(this, 1000)
+            }
+        }
+        t.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> { left = 3; h.removeCallbacks(tick); h.post(tick) }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    if (left > 0) { h.removeCallbacks(tick); t.text = idle }
+                }
+            }
+            true
+        }
+        return t
     }
 }

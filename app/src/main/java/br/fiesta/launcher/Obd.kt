@@ -97,9 +97,40 @@ object Obd {
         val dev = try { bt.getRemoteDevice(address) } catch (_: Exception) { setStatus(State.OFF, "Endereço inválido"); return }
         deviceName = (try { dev.name } catch (_: Exception) { null }) ?: address
         prefs(c).edit().putString("addr", address).putString("name", deviceName).apply()
+        target = address.uppercase()
+        listenPairing()
         wanted = true
         if (worker?.isAlive == true) return
         worker = Thread({ run(dev) }, "obd").apply { isDaemon = true; start() }
+    }
+
+    // ------------------------------------------------------------------ senha automática
+    /** Senhas de fábrica dos ELM327, tentadas em ordem (como o Car Scanner faz). */
+    private val PINS = listOf("1234", "0000", "6789", "1111")
+    @Volatile private var target = ""
+    @Volatile private var pinTry = 0
+    private var pairingOn = false
+
+    /**
+     * Responde sozinho o pedido de senha do adaptador, sem o usuário digitar (nesta central a janela de senha
+     * do Android pode nem aparecer). Só responde para o adaptador escolhido, nunca para outro aparelho.
+     */
+    @SuppressLint("MissingPermission")
+    private fun listenPairing() {
+        if (pairingOn) return
+        pairingOn = true
+        val f = android.content.IntentFilter(BluetoothDevice.ACTION_PAIRING_REQUEST).apply { priority = android.content.IntentFilter.SYSTEM_HIGH_PRIORITY - 1 }
+        app.registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) {
+                @Suppress("DEPRECATION") val d = i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
+                if (d.address.uppercase() != target || !wanted) return
+                val variant = i.getIntExtra(BluetoothDevice.EXTRA_PAIRING_VARIANT, -1)
+                if (variant != BluetoothDevice.PAIRING_VARIANT_PIN) return          // outros tipos o Android resolve sem senha
+                val pin = PINS[pinTry % PINS.size]
+                try { d.setPin(pin.toByteArray()); if (isOrderedBroadcast) abortBroadcast() } catch (_: Exception) { }
+                status = "Pareando com $deviceName (senha $pin)…"; emit()
+            }
+        }, f)
     }
 
     fun disconnect() {
@@ -133,10 +164,14 @@ object Obd {
             clearLive()
             if (!wanted) break
             // Não fica tentando para sempre: cada tentativa ocupa o Bluetooth e atrapalha o Android Auto sem fio.
-            if (!opened && ++misses >= 3) {
-                wanted = false
-                setStatus(State.OFF, "Adaptador não encontrado. Se o celular estiver conectado nele (Car Scanner), desconecte: ele só aceita um aparelho por vez.")
-                break
+            if (!opened) {
+                // se não pareou, a próxima tentativa usa a próxima senha de fábrica
+                if (dev.bondState != BluetoothDevice.BOND_BONDED) pinTry++
+                if (++misses >= 4) {
+                    wanted = false
+                    setStatus(State.OFF, "Adaptador não respondeu. Confira se o celular está DESCONECTADO dele (Car Scanner > Desconectar): ele só aceita um aparelho por vez.")
+                    break
+                }
             }
             setStatus(State.CONNECTING, if (carSilent) "Adaptador ok, mas o carro não respondeu. Ignição ligada?" else "Adaptador não encontrado. Tentando de novo…")
             SystemClock.sleep(wait)
