@@ -77,7 +77,12 @@ class ObdActivity : Screen() {
         row.addView(left, Ui.lp(0, MATCH, 1.35f))
 
         // direita: luz de injeção e códigos
-        val right = Ui.col(this).apply { background = Ui.card(this@ObdActivity, pal); setPadding(dp(18), dp(14), dp(18), dp(14)) }
+        // direita, em cima: a viagem (estrada com o Fiesta, velocidade e km do GPS)
+        val side = Ui.col(this)
+        val drive = FrameLayout(this).apply { background = Ui.card(this@ObdActivity, pal); setPadding(dp(1), dp(1), dp(1), dp(1)) }
+        drive.addView(DriveView(this, pal.night, corner = dp(17).toFloat(), hud = true), FrameLayout.LayoutParams(MATCH, MATCH))
+        side.addView(drive, Ui.lp(MATCH, 0, 1.05f))
+        val right = Ui.col(this).apply { background = Ui.card(this@ObdActivity, pal); setPadding(dp(18), dp(12), dp(18), dp(12)) }
         right.addView(Ui.label(this, "Luz de injeção", pal))
         tvMil = Ui.text(this, "--", 22f, pal.text, Fonts.light)
         right.addView(tvMil, Ui.lp(WRAP, WRAP).apply { topMargin = dp(6) })
@@ -91,8 +96,9 @@ class ObdActivity : Screen() {
         val sc = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         codeList = Ui.col(this)
         sc.addView(codeList, FrameLayout.LayoutParams(MATCH, WRAP))
-        right.addView(sc, Ui.lp(MATCH, 0, 1f).apply { topMargin = dp(10) })
-        row.addView(right, Ui.lp(0, MATCH, 1f).apply { leftMargin = dp(12) })
+        right.addView(sc, Ui.lp(MATCH, 0, 1f).apply { topMargin = dp(8) })
+        side.addView(right, Ui.lp(MATCH, 0, 1f).apply { topMargin = dp(10) })
+        row.addView(side, Ui.lp(0, MATCH, 1f).apply { leftMargin = dp(12) })
         return row
     }
 

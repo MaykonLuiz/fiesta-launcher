@@ -367,3 +367,69 @@ object NowPlaying {
 class MediaReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) = NowPlaying.onBroadcast(i)
 }
+
+/**
+ * Balanço, fader e subwoofer: serviço com.nwd.setting.service (SettingFeature), o mesmo que a tela de som de fábrica usa.
+ * setAudioParam(tipo, valor) = código 6; getAudioParam(tipo) = código 7. O serviço é quem conversa com o chip de som.
+ * Só estes tipos são liberados aqui (lidos do app de fábrica em 01/12/2026): 13 balanço, 12 fader, 7 subwoofer.
+ * Valores de 0 a 14, meio = 7 (o máximo vem da central: mcu_max_balance_fader / mcu_max_treble_tenor_bass_volume).
+ */
+object SoundLink {
+    const val PKG = "com.nwd.setting.service"
+    private const val DESC = "com.nwd.setting.service.SettingFeature"
+    const val BALANCE = 13
+    const val FADER = 12
+    const val SUB = 7
+    private val ALLOWED = setOf(BALANCE, FADER, SUB)
+
+    @Volatile private var remote: IBinder? = null
+    private var bound = false
+    private val ready = ArrayList<() -> Unit>()
+    private val conn = object : ServiceConnection {
+        override fun onServiceConnected(n: ComponentName?, b: IBinder?) {
+            remote = b
+            val todo = synchronized(ready) { ready.toList().also { ready.clear() } }
+            main.post { todo.forEach { it() } }
+        }
+        override fun onServiceDisconnected(n: ComponentName?) { remote = null; bound = false }
+    }
+
+    val isReady get() = remote != null
+
+    fun connect(ctx: Context, then: (() -> Unit)? = null) {
+        if (remote != null) { then?.let { main.post(it) }; return }
+        then?.let { synchronized(ready) { ready.add(it) } }
+        if (bound) return
+        bound = try {
+            ctx.applicationContext.bindService(Intent().setClassName(PKG, "$PKG.SettingService"), conn, Context.BIND_AUTO_CREATE)
+        } catch (_: Throwable) { false }
+    }
+
+    fun max(ctx: Context, type: Int): Int {
+        val key = if (type == SUB) "mcu_max_treble_tenor_bass_volume" else "mcu_max_balance_fader"
+        val m = try { android.provider.Settings.System.getInt(ctx.contentResolver, key, 14) } catch (_: Throwable) { 14 }
+        return if (m in 2..40) m else 14
+    }
+
+    /** Valor atual (lido da central), ou null se o serviço não respondeu. Chamar fora da tela principal. */
+    fun get(type: Int): Int? {
+        if (type !in ALLOWED) return null
+        var v: Int? = null
+        transact(remote, DESC, 7, { it.writeInt(type) }, { v = it.readInt() })
+        return v
+    }
+
+    /** Muda um valor; sempre dentro de 0..máximo. */
+    fun set(ctx: Context, type: Int, value: Int) {
+        if (type !in ALLOWED) return
+        val v = value.coerceIn(0, max(ctx, type))
+        worker.execute { transact(remote, DESC, 6, { it.writeInt(type); it.writeInt(v) }) }
+    }
+
+    /** Lê os três valores e devolve na tela principal. */
+    fun readAll(done: (Map<Int, Int>) -> Unit) = worker.execute {
+        val m = HashMap<Int, Int>()
+        for (t in ALLOWED) get(t)?.let { m[t] = it }
+        main.post { done(m) }
+    }
+}

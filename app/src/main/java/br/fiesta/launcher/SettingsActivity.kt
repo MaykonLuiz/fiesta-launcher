@@ -238,7 +238,7 @@ class SettingsActivity : Activity() {
             chips.addView(chip, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(8) })
         }
         pane.addView(chips)
-        setting("Animação de entrada", "Logo Ford e o seu Fiesta quando a central liga", toggle(prefs.bootAnim) { prefs.bootAnim = it })
+        setting("Animação de entrada", "Planta técnica do manual virando o Fiesta vermelho quando a central liga", toggle(prefs.bootAnim) { prefs.bootAnim = it })
         val photoBtns = Ui.row(this)
         photoBtns.addView(button("Trocar pelo celular") { photoDialog() })
         if (Photo.exists(this)) photoBtns.addView(button("Remover", false) {

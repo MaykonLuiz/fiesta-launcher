@@ -54,7 +54,7 @@ class MainActivity : Activity() {
     private lateinit var tvDist: TextView
     private lateinit var tvTripTime: TextView
     private lateinit var tvAvg: TextView
-    private lateinit var route: RouteView
+    private lateinit var route: DriveView
     private lateinit var ppIcon: IconView
     private lateinit var tvSong: TextView
     private lateinit var tvArtist: TextView
@@ -398,7 +398,7 @@ class MainActivity : Activity() {
         head.addView(Ui.label(this, "Viagem", pal), Ui.lp(0, WRAP, 1f))
         head.addView(Ui.text(this, "Carro ›", 12f, pal.accent, Fonts.medium))
         col.addView(head, Ui.lp(MATCH, WRAP))
-        route = RouteView(this, pal)
+        route = DriveView(this, pal.night, corner = dp(14).toFloat())
         col.addView(route, Ui.lp(MATCH, 0, 1f).apply { topMargin = dp(6) })
         val sp = Ui.row(this, Gravity.BOTTOM)
         tvSpeed = Ui.text(this, "0", 58f, pal.text, Fonts.thin)
@@ -567,61 +567,19 @@ class MainActivity : Activity() {
 
     private fun bootOverlay(root: FrameLayout): View {
         val o = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()); isClickable = true }
-        val car = ImageView(this).apply {
-            Photo.load(this@MainActivity)?.let { Photo.frame(this, it, prefs) }
-            alpha = 0f; scaleX = 1.08f; scaleY = 1.08f
-        }
-        o.addView(car, Ui.flp(dp(704), dp(440), Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(30) })
-        o.addView(View(this).apply {   // bordas da foto sumindo no preto
-            background = GradientDrawable().apply {
-                gradientType = GradientDrawable.RADIAL_GRADIENT
-                colors = intArrayOf(Ui.CLEAR, Ui.CLEAR, 0xFF000000.toInt()); gradientRadius = dp(350).toFloat()
-            }
-        }, Ui.flp(dp(704), dp(440), Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(30) })
-        o.addView(View(this).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xFF000000.toInt(), Ui.CLEAR, Ui.CLEAR, Ui.CLEAR, 0xFF000000.toInt()))
-        }, Ui.flp(dp(704), dp(440), Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(30) })
-        val line = View(this).apply { setBackgroundColor(pal.glow); scaleX = 0f }
-        o.addView(line, Ui.flp(dp(520), dp(2), Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(448) })
-        o.addView(GlowView(this, pal.glow, 0x90).apply { alpha = 0f; tag = "glow" }, Ui.flp(dp(560), dp(40), Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(429) })
-
-        val emblem = Ui.col(this).apply { gravity = Gravity.CENTER_HORIZONTAL; alpha = 0f; scaleX = .8f; scaleY = .8f }
-        val oval = FrameLayout(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                gradientType = GradientDrawable.RADIAL_GRADIENT
-                colors = intArrayOf(0xFF2F5FD0.toInt(), 0xFF0E2A72.toInt()); gradientRadius = dp(60).toFloat()
-                setGradientCenter(.5f, .3f)
-                setStroke(dp(2), 0xFFCFD5DF.toInt())
-            }
-        }
-        oval.addView(Ui.text(this, "Ford", 22f, 0xFFF4F6FA.toInt(), Fonts.script), Ui.flp(WRAP, WRAP, Gravity.CENTER))
-        emblem.addView(oval, Ui.lp(dp(118), dp(48)))
-        val word = Ui.text(this, "FIESTA", 30f, 0xFFF4F6FA.toInt(), Fonts.light, 0.7f).apply { alpha = 0f }
-        emblem.addView(word, Ui.lp(WRAP, WRAP).apply { topMargin = dp(14) })
-        o.addView(emblem, Ui.flp(WRAP, WRAP, Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(470) })
-        val hi = Ui.text(this, greeting().uppercase(), 14f, 0xFFA0A5B0.toInt(), Fonts.regular, 0.14f).apply { alpha = 0f }
-        o.addView(hi, Ui.flp(WRAP, WRAP, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM).apply { bottomMargin = dp(14) })
-
         val ease = DecelerateInterpolator(2f)
-        line.animate().scaleX(1f).setDuration(900).setInterpolator(ease).start()
-        o.findViewWithTag<View>("glow").animate().alpha(1f).setDuration(900).start()
-        car.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(500).setDuration(1400).setInterpolator(ease).start()
-        emblem.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(1300).setDuration(800).setInterpolator(ease).start()
-        word.animate().alpha(1f).setStartDelay(1500).setDuration(900).start()
-        ValueAnimator.ofFloat(0.7f, 0.2f).apply {
-            startDelay = 1500; duration = 1100; interpolator = ease
-            addUpdateListener { word.letterSpacing = it.animatedValue as Float }
-        }.start()
-        hi.animate().alpha(1f).setStartDelay(2100).setDuration(600).start()
-
         cards.forEach { it.alpha = 0f; it.translationY = dp(14).toFloat() }
-        val finish = Runnable {
-            o.animate().alpha(0f).setDuration(600).withEndAction { root.removeView(o) }.start()
-            cards.forEachIndexed { i, v -> v.animate().alpha(1f).translationY(0f).setStartDelay(150L + i * 70L).setDuration(600).setInterpolator(ease).start() }
+        var gone = false
+        val finish = {
+            if (!gone) {
+                gone = true
+                o.animate().alpha(0f).setDuration(600).withEndAction { root.removeView(o) }.start()
+                cards.forEachIndexed { i, v -> v.animate().alpha(1f).translationY(0f).setStartDelay(150L + i * 70L).setDuration(600).setInterpolator(ease).start() }
+            }
         }
-        h.postDelayed(finish, 3400)
-        o.setOnClickListener { h.removeCallbacks(finish); finish.run() }       // toque para pular
+        val intro = IntroView(this, Blueprint.load(this), greeting(), pal.glow) { h.post { finish() } }
+        o.addView(intro, Ui.flp(MATCH, MATCH))
+        o.setOnClickListener { intro.skip() }       // toque para pular
         return o
     }
 }

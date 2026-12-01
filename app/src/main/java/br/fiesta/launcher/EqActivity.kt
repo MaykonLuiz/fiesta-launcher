@@ -142,7 +142,8 @@ class EqActivity : Screen() {
         val left = Ui.col(this).apply { background = Ui.card(this@EqActivity, pal); setPadding(dp(22), dp(16), dp(22), dp(14)) }
         val head = Ui.row(this)
         head.addView(Ui.label(this, "Faixas", pal), Ui.lp(0, WRAP, 1f))
-        head.addView(Ui.text(this, "Arraste para cima ou para baixo", 12f, pal.muted))
+        statusText = Ui.text(this, "", 12f, pal.muted)
+        head.addView(statusText)
         left.addView(head)
         val bands = Ui.row(this, Gravity.CENTER_HORIZONTAL)
         Eq.BANDS.forEachIndexed { i, (_, label) ->
@@ -165,23 +166,27 @@ class EqActivity : Screen() {
         val right = Ui.col(this).apply { background = Ui.card(this@EqActivity, pal); setPadding(dp(18), dp(16), dp(18), dp(14)) }
         right.addView(Ui.label(this, "Predefinições", pal))
         val grid = Ui.col(this)
-        Eq.PRESETS.keys.chunked(2).forEach { pair ->
+        Eq.PRESETS.keys.chunked(3).forEach { trio ->
             val r = Ui.row(this)
-            pair.forEachIndexed { k, name ->
-                val chip = chip(name) { applyPreset(name) }
+            trio.forEachIndexed { k, name ->
+                val chip = chip(name) { applyPreset(name) }.apply { setPadding(dp(6), dp(9), dp(6), dp(9)) }
                 presetChips[name] = chip
-                r.addView(chip, Ui.lp(0, WRAP, 1f).apply { if (k == 0) rightMargin = dp(8) })
+                r.addView(chip, Ui.lp(0, WRAP, 1f).apply { if (k < 2) rightMargin = dp(6) })
             }
             grid.addView(r, Ui.lp(MATCH, WRAP).apply { topMargin = dp(8) })
         }
         right.addView(grid, Ui.lp(MATCH, WRAP).apply { topMargin = dp(4) })
+        // balanço, fader e subwoofer: chip de som, vale para tudo (rádio incluso)
+        right.addView(Ui.label(this, "Balanço e subwoofer", pal), Ui.lp(WRAP, WRAP).apply { topMargin = dp(16) })
+        right.addView(adjustRow(SoundLink.BALANCE, "Lados", "◀", "▶"), Ui.lp(MATCH, WRAP).apply { topMargin = dp(8) })
+        right.addView(adjustRow(SoundLink.FADER, "Frente/trás", "▲", "▼"), Ui.lp(MATCH, WRAP).apply { topMargin = dp(10) })
+        right.addView(adjustRow(SoundLink.SUB, "Subwoofer", "−", "+"), Ui.lp(MATCH, WRAP).apply { topMargin = dp(10) })
         right.addView(View(this), Ui.lp(1, 0, 1f))
-        statusText = Ui.text(this, "", 13f, pal.text, Fonts.medium)
-        right.addView(statusText)
-        right.addView(Ui.text(this, "Vale para o som do Android (Android Auto, NewPipe, Spotify). " +
-            "O rádio vai direto pelo chip de som e não muda aqui; balanço e subwoofer continuam na tela de fábrica.", 12f, pal.muted).apply { setLineSpacing(0f, 1.15f); setPadding(0, dp(4), 0, 0) })
-        right.addView(chip("Balanço e mais (fábrica)") { Apps.open(this, Apps.AUDIO, name = "Ajuste de áudio") },
-            Ui.lp(MATCH, WRAP).apply { topMargin = dp(10) })
+        val bottom = Ui.row(this)
+        bottom.addView(chip("Centralizar") { center() }, Ui.lp(0, WRAP, 1f).apply { rightMargin = dp(8) })
+        bottom.addView(chip("Tela de fábrica") { Apps.open(this, Apps.AUDIO, name = "Ajuste de áudio") }, Ui.lp(0, WRAP, 1f))
+        right.addView(bottom, Ui.lp(MATCH, WRAP))
+        right.addView(Ui.text(this, "Faixas: som do Android (Android Auto, NewPipe, Spotify). Balanço e subwoofer: tudo, rádio incluso.", 11f, pal.muted).apply { setLineSpacing(0f, 1.1f); setPadding(0, dp(8), 0, 0) })
         row.addView(right, Ui.lp(0, MATCH, 1f).apply { leftMargin = dp(14) })
         return row
     }
@@ -192,9 +197,58 @@ class EqActivity : Screen() {
         markPreset()
         Eq.restore(this)
         h.post(showStatus)
+        SoundLink.connect(this) { readSound() }
     }
 
     override fun onPause() { super.onPause(); h.removeCallbacks(showStatus) }
+
+    // ---- balanço, fader e subwoofer (serviço de som de fábrica) ----
+    private val sound = HashMap<Int, Int>()
+    private val soundText = HashMap<Int, TextView>()
+
+    /** Linha: nome · [menos] valor [mais]. Para lados, "mais" = direita; para frente/trás, "mais" = trás (como a fábrica). */
+    private fun adjustRow(type: Int, name: String, minus: String, plus: String): View {
+        val r = Ui.row(this)
+        r.addView(Ui.text(this, name, 14f, pal.text), Ui.lp(0, WRAP, 1f))
+        r.addView(chip(minus) { nudge(type, -1) }.apply { setPadding(dp(8), dp(11), dp(8), dp(11)); minWidth = dp(60) })
+        val v = Ui.text(this, "—", 14f, pal.text, Fonts.medium).apply { gravity = Gravity.CENTER }
+        soundText[type] = v
+        r.addView(v, Ui.lp(dp(84), WRAP))
+        r.addView(chip(plus) { nudge(type, 1) }.apply { setPadding(dp(8), dp(11), dp(8), dp(11)); minWidth = dp(60) })
+        return r
+    }
+
+    private fun nudge(type: Int, d: Int) {
+        val cur = sound[type]
+        if (cur == null || !SoundLink.isReady) { toast("O serviço de som da central não respondeu"); SoundLink.connect(this) { readSound() }; return }
+        val v = (cur + d).coerceIn(0, SoundLink.max(this, type))
+        if (v == cur) return
+        sound[type] = v; showSound(type)
+        SoundLink.set(this, type, v)
+    }
+
+    private fun center() {
+        if (!SoundLink.isReady) { toast("O serviço de som da central não respondeu"); return }
+        for (t in listOf(SoundLink.BALANCE, SoundLink.FADER)) {
+            val mid = SoundLink.max(this, t) / 2
+            sound[t] = mid; showSound(t); SoundLink.set(this, t, mid)
+        }
+    }
+
+    private fun readSound() = SoundLink.readAll { m -> sound.putAll(m); soundText.keys.forEach { showSound(it) } }
+
+    private fun showSound(type: Int) {
+        val tv = soundText[type] ?: return
+        val v = sound[type] ?: run { tv.text = "—"; return }
+        val d = v - SoundLink.max(this, type) / 2
+        tv.text = when {
+            d == 0 -> if (type == SoundLink.SUB) "0" else "Centro"
+            type == SoundLink.BALANCE -> if (d < 0) "Esq. " else "Dir. "
+            type == SoundLink.FADER -> if (d < 0) "Frente " else "Trás "
+            else -> if (d > 0) "+" else "−"
+        }
+        tv.setTextColor(if (d == 0) pal.muted else pal.text)
+    }
 
     private fun showValue(i: Int, v: Int) {
         val d = v - Eq.FLAT
