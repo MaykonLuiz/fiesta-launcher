@@ -27,6 +27,14 @@ object Obd {
 
     @Volatile var state = State.OFF; private set
     @Volatile var status = "Desconectado"; private set
+
+    /** Relatório das últimas tentativas (busca, pareamento, conexão), para mostrar na tela e achar onde trava. */
+    private val log = ArrayDeque<String>()
+    fun note(msg: String) = synchronized(log) {
+        val hm = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        log.addLast("$hm  $msg"); while (log.size > 60) log.removeFirst()
+    }
+    fun report(): String = synchronized(log) { if (log.isEmpty()) "Nada registrado ainda." else log.joinToString("\n") }
     var deviceName = ""; private set
     var protocol = ""; private set
     var elm = ""; private set
@@ -93,7 +101,7 @@ object Obd {
     fun connect(c: Context, address: String) {
         app = c.applicationContext
         val bt = BluetoothAdapter.getDefaultAdapter()
-        if (bt == null || !bt.isEnabled) { setStatus(State.OFF, "Bluetooth da central desligado"); return }
+        if (bt == null || !bt.isEnabled) { note("Bluetooth do Android desligado ou ausente"); setStatus(State.OFF, "Bluetooth da central desligado"); return }
         val dev = try { bt.getRemoteDevice(address) } catch (_: Exception) { setStatus(State.OFF, "Endereço inválido"); return }
         deviceName = (try { dev.name } catch (_: Exception) { null }) ?: address
         prefs(c).edit().putString("addr", address).putString("name", deviceName).apply()
@@ -127,7 +135,8 @@ object Obd {
                 val variant = i.getIntExtra(BluetoothDevice.EXTRA_PAIRING_VARIANT, -1)
                 if (variant != BluetoothDevice.PAIRING_VARIANT_PIN) return          // outros tipos o Android resolve sem senha
                 val pin = PINS[pinTry % PINS.size]
-                try { d.setPin(pin.toByteArray()); if (isOrderedBroadcast) abortBroadcast() } catch (_: Exception) { }
+                try { d.setPin(pin.toByteArray()); if (isOrderedBroadcast) abortBroadcast(); note("Pedido de senha respondido com $pin") }
+                catch (e: Exception) { note("Não consegui responder a senha: ${e.message}") }
                 status = "Pareando com $deviceName (senha $pin)…"; emit()
             }
         }, f)
@@ -155,10 +164,11 @@ object Obd {
             var carSilent = false
             if (opened) {
                 if (init()) {
+                    note("Adaptador respondeu · carro: ${protoName(protocol)}")
                     wait = 4000L; misses = 0
                     setStatus(State.ON, "Conectado · ${protoName(protocol)} · $transport")
                     poll()
-                } else carSilent = true
+                } else { carSilent = true; note("Adaptador abriu, mas não respondeu aos comandos ou o carro ficou mudo") }
             }
             closeSocket()
             clearLive()
@@ -197,7 +207,8 @@ object Obd {
 
     private fun openBle(dev: BluetoothDevice): Boolean {
         if (!wanted) return false
-        val l = BleLink.open(app, dev) ?: return false
+        note("Tentando Bluetooth LE em ${dev.address}")
+        val l = BleLink.open(app, dev) ?: run { note("Bluetooth LE não respondeu"); return false }
         synchronized(io) { socket = l; input = l.input; output = l.output }
         transport = "BLE"
         return true
@@ -205,19 +216,28 @@ object Obd {
 
     @SuppressLint("MissingPermission")
     private fun openClassic(dev: BluetoothDevice): Boolean {
+        note("Conectando (Bluetooth comum) em ${dev.address} · pareado: ${when (dev.bondState) {
+            BluetoothDevice.BOND_BONDED -> "sim"; BluetoothDevice.BOND_BONDING -> "pareando"; else -> "não" }}")
+        val names = listOf("seguro", "sem segurança", "canal 1")
         val tries = listOf<() -> BluetoothSocket>(
             { dev.createRfcommSocketToServiceRecord(SPP) },
             { dev.createInsecureRfcommSocketToServiceRecord(SPP) },
             // muitos ELM327 baratos só respondem no canal 1
             { dev.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType).invoke(dev, 1) as BluetoothSocket })
-        for (t in tries) {
+        for ((k, t) in tries.withIndex()) {
             if (!wanted) return false
+            var sk: BluetoothSocket? = null
             try {
-                val s = t(); s.connect()
+                val s = t(); sk = s; s.connect()
                 synchronized(io) { socket = s; input = s.inputStream; output = s.outputStream }
                 transport = "Bluetooth"
+                note("Conectou (${names[k]})")
                 return true
-            } catch (_: Exception) { closeSocket() }
+            } catch (e: Exception) {
+                note("Falhou (${names[k]}): ${(e.cause ?: e).message ?: e.javaClass.simpleName}")
+                try { sk?.close() } catch (_: Exception) { }
+                closeSocket()
+            }
         }
         return false
     }

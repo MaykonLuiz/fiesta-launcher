@@ -243,7 +243,17 @@ class ObdActivity : Screen() {
             when (i.action) {
                 BluetoothDevice.ACTION_FOUND -> {
                     @Suppress("DEPRECATION") val d = i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
-                    found[d.address] = d; fillPicker()
+                    if (found.put(d.address, d) == null) Obd.note("Busca do Android achou: ${d.name ?: "(sem nome)"} ${d.address}")
+                    fillPicker()
+                }
+                // busca do módulo de fábrica (a mesma que Ferramentas > Parear OBD usa)
+                "com.bt.ACTION_BT_DEVICE_FOUND" -> {
+                    val addr = i.getStringExtra("extra_bt_device_address")?.uppercase() ?: return
+                    val nm = i.getStringExtra("extra_bt_device_name").orEmpty()
+                    if (nm.isNotEmpty()) names[addr] = nm
+                    val d = try { BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(addr) } catch (_: Exception) { null } ?: return
+                    if (found.put(addr, d) == null) Obd.note("Busca do módulo achou: ${nm.ifEmpty { "(sem nome)" }} $addr")
+                    fillPicker()
                 }
                 // adaptador "dormindo" às vezes só aparece depois de algumas rodadas de busca
                 BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
@@ -280,13 +290,15 @@ class ObdActivity : Screen() {
         val acts = Ui.row(this, Gravity.END or Gravity.CENTER_VERTICAL)
         acts.addView(chip("Fechar") { d.dismiss() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(10) })
         acts.addView(chip("Digitar endereço") { addressDialog() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(10) })
+        acts.addView(chip("Relatório") { reportDialog() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(10) })
         acts.addView(chip("Procurar de novo", true) { startSearch(bt) })
         box.addView(acts, Ui.lp(MATCH, WRAP).apply { topMargin = dp(12) })
         d.setContentView(box, LinearLayout.LayoutParams(dp(560), WRAP))
         d.window?.setBackgroundDrawable(ColorDrawable(0))
-        d.setOnDismissListener { try { unregisterReceiver(scanReceiver) } catch (_: Exception) { }; try { bt.cancelDiscovery() } catch (_: Exception) { }; stopBleScan(bt); picker = null }
+        d.setOnDismissListener { try { unregisterReceiver(scanReceiver) } catch (_: Exception) { }; try { bt.cancelDiscovery() } catch (_: Exception) { }; stopBleScan(bt); BtLink.stopSearch(); picker = null }
         registerReceiver(scanReceiver, IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_FOUND); addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED); addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+            addAction("com.bt.ACTION_BT_DEVICE_FOUND")
         })
         picker = d
         fillPicker()
@@ -321,6 +333,11 @@ class ObdActivity : Screen() {
         try { bt.cancelDiscovery() } catch (_: Exception) { }
         val classicOk = try { bt.startDiscovery() } catch (_: Exception) { false }
         val bleOk = startBleScan(bt)
+        // também pede ao módulo de fábrica: é a busca que achou o "OBDII" em Ferramentas
+        BtLink.connect(this)
+        if (BtLink.isReady) BtLink.startSearch()
+        Obd.note("Busca: Android ${if (classicOk) "ok" else "recusada"} · LE ${if (bleOk) "ok" else "indisponível"} · módulo ${if (BtLink.isReady) "ok" else "não ligado"} · " +
+            "localização ${if (locationOn()) "ligada" else "desligada"} · pareados: ${bt.bondedDevices.orEmpty().joinToString { (it.name ?: "?") + " " + it.address }.ifEmpty { "nenhum" }}")
         classicDone = !classicOk; bleDone = !bleOk
         searching = classicOk || bleOk; searched = true
         searchNote = when {
@@ -372,7 +389,7 @@ class ObdActivity : Screen() {
         val obd = Obd.looksLikeObd(d)
         r.addView(IconView(this, if (obd) "car" else "bt", if (obd) pal.accent else pal.muted), Ui.lp(dp(22), dp(22)).apply { rightMargin = dp(12) })
         val t = Ui.col(this)
-        t.addView(Ui.text(this, d.name ?: d.address, 15f, pal.text))
+        t.addView(Ui.text(this, d.name ?: names[d.address.uppercase()] ?: d.address, 15f, pal.text))
         t.addView(Ui.text(this, "$sub · ${d.address}", 11f, pal.muted))
         r.addView(t, Ui.lp(0, WRAP, 1f))
         r.setOnClickListener { click() }
@@ -381,6 +398,24 @@ class ObdActivity : Screen() {
     }
 
     private var scanRounds = 0
+    private val names = HashMap<String, String>()
+
+    /** Mostra o relatório das tentativas, para fotografar e mandar quando algo não conecta. */
+    private fun reportDialog() {
+        val d = Dialog(this); d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val box = Ui.col(this).apply { background = Ui.round(pal.panel, dp(20).toFloat(), dp(1), pal.line); setPadding(dp(24), dp(20), dp(24), dp(18)) }
+        box.addView(Ui.text(this, "Relatório do OBD2", 20f, pal.text, Fonts.light))
+        box.addView(Ui.text(this, "Tire uma foto desta tela se não conectar.", 13f, pal.muted), Ui.lp(MATCH, WRAP).apply { topMargin = dp(4) })
+        val sc = ScrollView(this)
+        sc.addView(Ui.text(this, Obd.report(), 12f, pal.text).apply { setTextIsSelectable(true); typeface = android.graphics.Typeface.MONOSPACE }, FrameLayout.LayoutParams(MATCH, WRAP))
+        box.addView(sc, Ui.lp(MATCH, dp(320)).apply { topMargin = dp(10) })
+        val acts = Ui.row(this, Gravity.END or Gravity.CENTER_VERTICAL)
+        acts.addView(chip("Fechar", true) { d.dismiss() })
+        box.addView(acts, Ui.lp(MATCH, WRAP).apply { topMargin = dp(12) })
+        d.setContentView(box, LinearLayout.LayoutParams(dp(700), WRAP))
+        d.window?.setBackgroundDrawable(ColorDrawable(0))
+        d.show()
+    }
 
     /**
      * Busca de adaptadores BLE ("Bluetooth 4.0"). Eles não aparecem na busca comum e não pedem senha:

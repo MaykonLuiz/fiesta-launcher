@@ -102,6 +102,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         if (forwardToFactory(intent)) { finish(); return }
         prefs = Prefs(this)
+        Foreground.register(application)
         photoStamp = Photo.signature(this, prefs)
         pal = Palette.current(this)
         nightNow = pal.night
@@ -498,6 +499,8 @@ class MainActivity : Activity() {
     }
 
     /** Faixa discreta no topo quando há ligação (toque para abrir o Telefone). */
+    private lateinit var callSound: FrameLayout
+
     private fun callBannerView(): View {
         val b = Ui.row(this).apply {
             background = Ui.round(if (pal.night) 0xF0181B23.toInt() else 0xF8FFFFFF.toInt(), dp(999).toFloat(), dp(1), Ui.withAlpha(0xFF22B35A.toInt(), 0x99))
@@ -511,6 +514,10 @@ class MainActivity : Activity() {
         tvCallState = Ui.text(this, "", 12f, pal.muted)
         t.addView(tvCallName); t.addView(tvCallState)
         b.addView(t, Ui.lp(0, WRAP, 1f).apply { leftMargin = dp(12) })
+        callSound = FrameLayout(this).apply { background = Ui.round(0xFF22B35A.toInt(), dp(999).toFloat()); visibility = View.GONE }
+        callSound.addView(IconView(this, "sound", 0xFFFFFFFF.toInt(), 2f), Ui.flp(dp(20), dp(20), Gravity.CENTER))
+        callSound.setOnClickListener { BtLink.switchAudio(); android.widget.Toast.makeText(this, "Som da ligação trocado entre o carro e o celular", android.widget.Toast.LENGTH_SHORT).show() }
+        b.addView(callSound, Ui.lp(dp(44), dp(44)).apply { rightMargin = dp(8) })
         val end = FrameLayout(this).apply { background = Ui.round(0xFFE5484D.toInt(), dp(999).toFloat()) }
         end.addView(IconView(this, "phone", 0xFFFFFFFF.toInt(), 2f), Ui.flp(dp(20), dp(20), Gravity.CENTER))
         end.setOnClickListener { BtLink.hangup() }
@@ -527,6 +534,7 @@ class MainActivity : Activity() {
             Call.State.DIALING -> "Chamando…"
             else -> "Em chamada"
         }
+        callSound.visibility = if (Call.state == Call.State.ACTIVE) View.VISIBLE else View.GONE
         callBanner.visibility = View.VISIBLE
     }
 

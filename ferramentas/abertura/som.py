@@ -9,17 +9,18 @@ import sys, wave
 import numpy as np
 
 SR = 44100
-END = 9.2                      # a animação acaba em 8,55 s e some em 0,6 s
+# tempos do Intro.kt (segundos)
+START, STEP, DRAW, MOVE = .45, .85, .75, .52
+MAIN_S, MAIN_D = START + 4 * STEP, 2.40
+CAR_IN, PAINT = MAIN_S + MAIN_D + .30, 2.00
+WORD_IN = CAR_IN + PAINT + .20
+END = WORD_IN + 1.7 + .6       # a animação some 0,6 s depois do fim
 N = int(SR * END)
 rng = np.random.default_rng(7)
 t = np.arange(N) / SR
 L = np.zeros(N); R = np.zeros(N)
 
-# tempos do Intro.kt (segundos)
-START, STEP, DRAW, MOVE = .45, .90, .80, .52
-MAIN_S, MAIN_D = START + 4 * STEP, 1.10
-CAR_IN, PAINT = MAIN_S + MAIN_D + .25, 1.30
-WORD_IN = CAR_IN + PAINT + .15
+
 
 
 def seg(a, b):
@@ -104,33 +105,51 @@ pan = np.linspace(-.8, .8, n)
 i0 = int(CAR_IN * SR)
 L[i0:i0 + n] += sw * np.sqrt(.5 * (1 - pan)) * .11; R[i0:i0 + n] += sw * np.sqrt(.5 * (1 + pan)) * .11
 
-# 5) partida do motor: arranque (0,55 s), pega, acelera e volta para a marcha lenta
-st = CAR_IN + .1
-n = int(.55 * SR); ts = np.arange(n) / SR
-crank = (np.sin(2 * np.pi * 7.5 * ts) * .5 + .5) ** 3                               # compressões
-whine = np.sin(2 * np.pi * 210 * ts) + .4 * np.sin(2 * np.pi * 420 * ts)
-starter = (whine * .25 + bandnoise(n, 80, 900) * .9) * crank * env(n, .03, .05)
-add(int(st * SR), starter, 0, .22)
+# 5) motor esportivo: arranque curto, pega, duas aceleradas secas com estalos do escape,
+#    alívio da válvula (pssh) e marcha lenta grossa
+st = CAR_IN + .15
+n = int(.38 * SR); ts = np.arange(n) / SR
+crank = (np.sin(2 * np.pi * 9 * ts) * .5 + .5) ** 3
+starter = (np.sin(2 * np.pi * 240 * ts) * .2 + bandnoise(n, 90, 1100)) * crank * env(n, .02, .03)
+add(int(st * SR), starter, 0, .2)
 
-e0 = st + .5
+e0 = st + .36
 i0, i1, te = seg(e0, END)
-rpm = np.full(len(te), 850.0)
-up = (te > .05) & (te < .55); rpm[up] = 850 + 2700 * np.sin(np.pi / 2 * (te[up] - .05) / .5)
-down = (te >= .55) & (te < 1.5); rpm[down] = 850 + 2700 * np.exp(-(te[down] - .55) * 4.2)
-rpm[te < .05] = 600 + 5000 * te[te < .05]
-ff = rpm / 60 * 2                                    # 4 cilindros: 2 explosões por volta
+def blip(t0, peak, up, down):
+    r = np.zeros(len(te)); m = te >= t0
+    x = te[m] - t0
+    r[m] = np.where(x < up, peak * np.sin(np.pi / 2 * np.minimum(x / up, 1)) ** 1.4, peak * np.exp(-(x - up) * down))
+    return r
+rpm = 950 + blip(.0, 1400, .08, 9) + blip(.55, 5600, .17, 5.5) + blip(1.25, 6200, .15, 4.8)
+ff = rpm / 60 * 2
 ph = 2 * np.pi * np.cumsum(ff) / SR
 eng = np.zeros(len(te))
-for k in range(1, 14):
-    eng += np.sin(k * ph + rng.uniform(0, 6.28)) / k ** .75
-jit = 1 + .18 * lowpass(rng.standard_normal(len(te)), 30) * 3
-eng *= jit
-rum = bandnoise(len(te), 30, 400) * (.5 + .5 * np.sin(ph) ** 2)
-eng = eng / np.abs(eng).max() + .35 * rum
-eng = lowpass(eng, 300 + rpm * .45)
-amp = np.clip(te / .04, 0, 1) * (.55 + .45 * (rpm - 850) / 2700)
-amp *= np.clip((END - .5 - te - e0 + e0) / 1.0, 0, 1)                    # some no fim
-add(i0, eng * amp, .1, .32)
+for k in range(1, 18):
+    g = 1 / k ** .6 * (1.35 if k % 2 else .8)                 # ímpares mais fortes: som mais "rasgado"
+    eng += g * np.sin(k * ph + rng.uniform(0, 6.28))
+eng += .55 * np.sin(ph / 2 + 1.1)                               # ronco grave (meia ordem)
+eng = np.tanh(eng * .9)
+rum = bandnoise(len(te), 40, 900) * (.4 + .6 * np.sin(ph) ** 2)
+eng = eng + .3 * rum
+eng = lowpass(eng, 380 + rpm * .9)
+thr = np.clip((rpm - 950) / 6000, 0, 1)
+amp = np.clip(te / .03, 0, 1) * (.5 + .5 * thr)
+amp *= np.clip((END - e0 - .4 - te) / 1.2, 0, 1)
+add(i0, eng * amp, .1, .36)
+
+# estalos do escape quando solta o acelerador
+for t0 in (.8, 1.45):
+    tt0 = t0
+    while tt0 < t0 + .55:
+        nb = int(.03 * SR); tb = np.arange(nb) / SR
+        pop = bandnoise(nb, 250, 3500) * np.exp(-tb * 120)
+        add(int((e0 + tt0) * SR), pop, rng.uniform(-.3, .3), rng.uniform(.12, .3))
+        tt0 += rng.uniform(.035, .11)
+
+# pssh da válvula de alívio depois da segunda acelerada
+n = int(.45 * SR); tp = np.arange(n) / SR
+pssh = bandnoise(n, 1800, 9000) * np.exp(-tp * 7) * np.clip(tp / .01, 0, 1)
+add(int((e0 + 1.48) * SR), pssh, .2, .14)
 
 # 6) "FIESTA": batida grave e brilho
 nb = int(1.6 * SR); tb = np.arange(nb) / SR

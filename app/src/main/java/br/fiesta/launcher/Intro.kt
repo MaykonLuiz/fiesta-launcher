@@ -107,14 +107,14 @@ class IntroView(
     // tempos (ms)
     private val hasArt = order.size >= 2
     private val start = 450L
-    private val step = 900L
-    private val drawMs = 800L
+    private val step = 850L
+    private val drawMs = 750L
     private val moveMs = 520L
-    private val mainDraw = 1100L
+    private val mainDraw = 2400L       // a traseira se monta devagar: é o destaque
     private val mainStart = start + (order.size - 1) * step
-    private val carIn = if (hasArt) mainStart + mainDraw + 250 else 500L
-    private val paintMs = 1300L
-    private val wordIn = carIn + paintMs + 150
+    private val carIn = if (hasArt) mainStart + mainDraw + 300 else 500L
+    private val paintMs = 2000L
+    private val wordIn = carIn + paintMs + 200
     private val endAt = wordIn + 1700
 
     private val blue = 0xFF8CC8FF.toInt()
@@ -323,7 +323,7 @@ class IntroView(
         val bmp = ManualCar.bitmap(context) ?: return
         val dst = ManualCar.dest(box)
         val e = ease(pr)
-        val soft = dst.width() * .18f
+        val soft = dst.width() * .26f
         val edge = dst.left - soft + (dst.width() + soft * 2) * e
         c.saveLayer(dst, null)
         p.reset(); p.isFilterBitmap = true

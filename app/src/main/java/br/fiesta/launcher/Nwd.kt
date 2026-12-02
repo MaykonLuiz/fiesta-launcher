@@ -242,6 +242,9 @@ object BtLink {
     fun hangup() = run(15)
     fun dtmf(c: Char) = run(22) { it.writeInt(c.code) }
     fun queryId3() = run(60)
+    /** Busca de aparelhos feita pelo próprio módulo (resultados chegam em com.bt.ACTION_BT_DEVICE_FOUND). */
+    fun startSearch() = run(7)
+    fun stopSearch() = run(8)
     /** Troca o som da chamada entre o carro e o celular. */
     fun switchAudio() = run(28)
 
@@ -283,6 +286,65 @@ object Call {
         }
         if (name.isEmpty() && number.isNotEmpty()) name = Contacts.nameFor(ctx, number)
         main.post { listeners.toList().forEach { it() } }
+        if (state != State.IDLE) {
+            FactoryCallWindow.keepHidden(ctx)
+            // Modo automático: se o Fiesta Launcher está na tela, abre a nossa tela de ligação.
+            // Com o Android Auto (ou outro app) na frente, não abre nada: a ligação fica com ele.
+            if ((state == State.RINGING || state == State.DIALING) && Foreground.ours && !Foreground.phoneOpen) main.post {
+                try { ctx.startActivity(Intent(ctx, PhoneActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) { }
+            }
+        }
+    }
+}
+
+/**
+ * Esconde a janelinha de ligação do app de telefone de fábrica (com.nwd.android.phone), que aparecia
+ * por cima do Android Auto. É o mesmo aviso que o próprio app de fábrica usa para fechá-la.
+ * Repete algumas vezes porque a fábrica cria a janela com atraso e de novo quando a ligação é atendida.
+ */
+object FactoryCallWindow {
+    private val h = android.os.Handler(android.os.Looper.getMainLooper())
+    private var app: Context? = null
+    private val again = object : Runnable {
+        override fun run() {
+            val c = app ?: return
+            if (Call.state == Call.State.IDLE) return
+            hide(c); h.postDelayed(this, 2500)
+        }
+    }
+
+    fun hide(c: Context) {
+        try { c.sendBroadcast(Intent("com.nwd.android.phone.removeFloat").putExtra("pagename", "phonedialog_horizontal")) } catch (_: Exception) { }
+    }
+
+    fun keepHidden(c: Context) {
+        val a = c.applicationContext; app = a
+        hide(a)
+        h.removeCallbacksAndMessages(null)
+        for (d in longArrayOf(250, 700, 1500)) h.postDelayed({ hide(a) }, d)
+        h.postDelayed(again, 2500)
+    }
+}
+
+/** Sabe se alguma tela do Fiesta Launcher está aberta na frente (para o modo automático da ligação). */
+object Foreground {
+    @Volatile private var resumed = 0
+    @Volatile var phoneOpen = false; private set
+    val ours get() = resumed > 0
+    private var on = false
+
+    fun register(app: android.app.Application) {
+        if (on) return
+        on = true
+        app.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(a: android.app.Activity) { resumed++; if (a is PhoneActivity) phoneOpen = true }
+            override fun onActivityPaused(a: android.app.Activity) { resumed = maxOf(0, resumed - 1); if (a is PhoneActivity) phoneOpen = false }
+            override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) {}
+            override fun onActivityStarted(a: android.app.Activity) {}
+            override fun onActivityStopped(a: android.app.Activity) {}
+            override fun onActivitySaveInstanceState(a: android.app.Activity, b: android.os.Bundle) {}
+            override fun onActivityDestroyed(a: android.app.Activity) {}
+        })
     }
 }
 
