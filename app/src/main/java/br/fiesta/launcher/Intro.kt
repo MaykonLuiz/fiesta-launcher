@@ -25,6 +25,8 @@ object Blueprint {
 
     private var cache: List<Piece>? = null
 
+    fun release() { cache = null }
+
     fun load(ctx: Context): List<Piece>? {
         cache?.let { return it }
         val p = runCatching { ctx.assets.open("abertura.fiesta").use { parse(it.readBytes().toString(Charsets.UTF_8)) } }

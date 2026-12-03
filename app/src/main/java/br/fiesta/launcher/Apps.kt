@@ -40,8 +40,15 @@ object Apps {
         return false
     }
 
+    /**
+     * Antes de abrir o mapa, fecha o que está parado em segundo plano (menos o próprio mapa):
+     * o Maps é o app mais pesado da central e sofre quando falta memória.
+     */
     fun openNav(ctx: Context) {
         val p = Prefs(ctx)
+        val nav = if (p.nav == "waze") WAZE else MAPS
+        val app = ctx.applicationContext
+        Thread { try { cleanMemory(app, spare = setOf(nav)) } catch (_: Exception) { } }.start()
         if (p.nav == "waze") open(ctx, WAZE, MAPS, name = "Waze") else open(ctx, MAPS, WAZE, name = "Google Maps")
     }
 
@@ -77,7 +84,7 @@ object Apps {
      * nem no app que está tocando. Música e vídeo tocando seguem (o Android não fecha quem está em uso).
      * Devolve quantos MB foram liberados.
      */
-    fun cleanMemory(ctx: Context): Long {
+    fun cleanMemory(ctx: Context, spare: Set<String> = emptySet()): Long {
         val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
         val before = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.availMem
         val keep = setOf(ctx.packageName, ZLINK, MediaWatch.pkg,
@@ -86,7 +93,7 @@ object Apps {
             "com.google.android.gm", "com.google.android.music", "com.google.android.videos", "com.google.android.apps.docs")
         for (ai in ctx.packageManager.getInstalledApplications(0)) {
             val p = ai.packageName
-            if (p in keep) continue
+            if (p in keep || p in spare) continue
             val user = ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0
             if (!user && p !in extra) continue
             try { am.killBackgroundProcesses(p) } catch (_: Exception) { }

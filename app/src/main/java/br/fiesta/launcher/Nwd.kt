@@ -242,6 +242,17 @@ object BtLink {
     fun hangup() = run(15)
     fun dtmf(c: Char) = run(22) { it.writeInt(c.code) }
     fun queryId3() = run(60)
+    /**
+     * Estado do módulo Bluetooth de fábrica, para o relatório do OBD2 (roda fora da tela principal).
+     * Códigos do BTFeature: 3 ligado, 6 aparelho conectado, 10 nome, 12 senha, 35 telefone (HFP), 50 SPP conectado.
+     */
+    fun describe(): String {
+        if (remote == null) return "módulo de fábrica: serviço não ligado"
+        fun str(code: Int): String { var v = "?"; transact(remote, DESC, code, read = { v = it.readString() ?: "" }); return v }
+        fun yes(code: Int): String { var v = "?"; transact(remote, DESC, code, read = { v = if (it.readInt() != 0) "sim" else "não" }); return v }
+        return "módulo de fábrica: nome \"${str(10)}\" · senha ${str(12)} · ligado ${yes(3)} · celular conectado ${yes(35)} · SPP ${yes(50)}"
+    }
+
     /** Busca de aparelhos feita pelo próprio módulo (resultados chegam em com.bt.ACTION_BT_DEVICE_FOUND). */
     fun startSearch() = run(7)
     fun stopSearch() = run(8)

@@ -119,6 +119,12 @@ class MainActivity : Activity() {
         Clock.check(this)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // com outro app na frente e pouca memória: solta as imagens e desenhos guardados (são refeitos quando voltar)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) { Blueprint.release(); ManualCar.release() }
+    }
+
     override fun onResume() {
         super.onResume()
         immersive()
@@ -583,7 +589,7 @@ class MainActivity : Activity() {
             if (!gone) {
                 gone = true
                 sound?.fadeOut()
-                o.animate().alpha(0f).setDuration(600).withEndAction { root.removeView(o) }.start()
+                o.animate().alpha(0f).setDuration(600).withEndAction { root.removeView(o); Blueprint.release() }.start()
                 cards.forEachIndexed { i, v -> v.animate().alpha(1f).translationY(0f).setStartDelay(150L + i * 70L).setDuration(600).setInterpolator(ease).start() }
             }
         }

@@ -36,6 +36,7 @@ class DriveView(ctx: Context, private val night: Boolean, private val corner: Fl
     private var target = 0f
     private var hills = 0f           // deslocamento do horizonte (paralaxe)
     private var shownSpeed = 0f
+    private var demoSince = 0L
     private var brake = false
     private var lastFixTime = 0L
     private var lastBearing = Float.NaN
@@ -83,7 +84,7 @@ class DriveView(ctx: Context, private val night: Boolean, private val corner: Fl
 
     private fun readGps(dt: Float, now: Long) {
         val fix = Trip.lastFix
-        demo = fix == null || SystemClock.elapsedRealtime() - fix.elapsedRealtimeNanos / 1_000_000 > 20_000
+        demo = fix == null || !Trip.hasFix
         if (demo) {
             // demonstração: anda a 50 km/h e faz curvas suaves
             shownSpeed += (50f - shownSpeed) * minOf(1f, dt)
@@ -151,14 +152,24 @@ class DriveView(ctx: Context, private val night: Boolean, private val corner: Fl
         else if (demo) {
             txt.textAlign = Paint.Align.CENTER; txt.textSize = minOf(11 * d, w / 18f); txt.alpha = 220
             txt.setShadowLayer(4 * d, 0f, d, 0x99000000.toInt())
-            c.drawText(if (Trip.source == "OBD2") "Sem GPS · velocidade pelo OBD2" else "Aguardando GPS", w / 2, txt.textSize + 8 * d, txt)
+            c.drawText(if (Trip.source == "OBD2") "Sem GPS · velocidade pelo OBD2" else Trip.gpsShort(), w / 2, txt.textSize + 8 * d, txt)
         }
 
         if (corner > 0) c.restore()
 
         if (!visible) return
         val animating = moving || Math.abs(curve - target) > 0.01f
-        postInvalidateDelayed(if (!animating) 250L else if (demo && !hud) 50L else 33L)
+        // Central quente (o processador chega a 100 °C e diminui a velocidade): poupa trabalho.
+        // Andando de verdade: 25 quadros/s na tela Carro e 20 no cartão. Sem GPS: demonstração a 12 quadros/s
+        // por 20 s e depois para (só confere a cada 1 s se o GPS voltou).
+        if (!demo) demoSince = 0L else if (demoSince == 0L) demoSince = now
+        val idleDemo = demo && now - demoSince > 20_000
+        postInvalidateDelayed(when {
+            !animating || idleDemo -> 1000L
+            demo -> 80L
+            hud -> 40L
+            else -> 50L
+        })
     }
 
     /** Velocidade, km e tempo por cima da animação (cartão do Carro). */
@@ -177,7 +188,7 @@ class DriveView(ctx: Context, private val night: Boolean, private val corner: Fl
         txt.alpha = 255
         if (demo) {
             txt.textAlign = Paint.Align.CENTER; txt.textSize = 11 * d
-            c.drawText(if (Trip.source == "OBD2") "Sem GPS · velocidade pelo OBD2" else "Demonstração · aguardando GPS", w / 2, 20 * d, txt)
+            c.drawText(if (Trip.source == "OBD2") "Sem GPS · velocidade pelo OBD2" else "Demonstração · " + Trip.gpsText(), w / 2, 20 * d, txt)
         }
     }
 
@@ -408,6 +419,8 @@ object ManualCar {
     private var bmp: android.graphics.Bitmap? = null
     private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val night = android.graphics.LightingColorFilter(0xFF9C9CB8.toInt(), 0)
+
+    fun release() { bmp = null }      // o Android recolhe; a imagem é lida de novo quando precisar
 
     fun bitmap(ctx: Context): android.graphics.Bitmap? {
         bmp?.let { return it }

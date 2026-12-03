@@ -33,6 +33,7 @@ class ObdActivity : Screen() {
     private lateinit var tvState: TextView
     private lateinit var dot: View
     private lateinit var btnConn: TextView
+    private lateinit var btnBt: TextView
     private lateinit var tvMil: TextView
     private lateinit var tvMilSub: TextView
     private lateinit var codeList: LinearLayout
@@ -49,6 +50,8 @@ class ObdActivity : Screen() {
         row.addView(tvState, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(12) })
         btnConn = chip("Conectar") { onConnClick() }
         btnConn.setOnLongClickListener { Obd.disconnect(); chooseAdapter(); true }   // segurar: trocar de adaptador
+        btnBt = chip("Ligar Bluetooth") { toggleBt() }
+        row.addView(chip("Relatório") { reportDialog() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(8) })
         row.addView(btnConn)
     }
 
@@ -111,6 +114,7 @@ class ObdActivity : Screen() {
 
     // ------------------------------------------------------------------ ciclo de vida
     override fun onResume() {
+        registerReceiver(btState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
         super.onResume()
         Obd.listen(listener)
         Obd.fast = true
@@ -119,9 +123,54 @@ class ObdActivity : Screen() {
         if (Obd.state == Obd.State.OFF && Obd.savedAddress(this).isEmpty()) chooseAdapter()
     }
 
-    override fun onPause() { super.onPause(); Obd.fast = false; Obd.unlisten(listener) }
+    override fun onPause() {
+        super.onPause(); Obd.fast = false; Obd.unlisten(listener)
+        try { unregisterReceiver(btState) } catch (_: Exception) { }
+    }
+
+    // ------------------------------------------------------------------ atalho do Bluetooth do Android
+    /**
+     * Os apps de diagnóstico (Car Scanner, Torque) só enxergam o adaptador pelo Bluetooth do próprio Android.
+     * Nesta central ele pode ficar desligado (as ligações usam o módulo de fábrica), então o atalho liga aqui mesmo.
+     */
+    private var openPickerWhenOn = false
+    private val btState = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val st = i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)
+            Obd.note("Bluetooth do Android: " + when (st) {
+                BluetoothAdapter.STATE_ON -> "ligou"; BluetoothAdapter.STATE_TURNING_ON -> "ligando…"
+                BluetoothAdapter.STATE_OFF -> "desligou"; else -> "desligando…" })
+            renderBt()
+            if (st == BluetoothAdapter.STATE_ON && openPickerWhenOn) { openPickerWhenOn = false; chooseAdapter() }
+        }
+    }
+
+    private fun renderBt() {
+        val bt = BluetoothAdapter.getDefaultAdapter()
+        btnBt.text = when (bt?.state) {
+            BluetoothAdapter.STATE_ON -> "Bluetooth ligado"
+            BluetoothAdapter.STATE_TURNING_ON -> "Ligando…"
+            else -> "Ligar Bluetooth"
+        }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun toggleBt() {
+        val bt = BluetoothAdapter.getDefaultAdapter() ?: return
+        if (bt.isEnabled) { toast("Bluetooth do Android já está ligado"); return }
+        enableBt(bt)
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun enableBt(bt: BluetoothAdapter) {
+        val ok = try { bt.enable() } catch (_: Exception) { false }
+        Obd.note(if (ok) "Pedi para ligar o Bluetooth do Android" else "A central recusou ligar o Bluetooth direto; abrindo a janela do Android")
+        if (!ok) try { startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) } catch (_: Exception) { toast("Não consegui ligar o Bluetooth") }
+        renderBt()
+    }
 
     private fun render() {
+        renderBt()
         val st = Obd.state
         tvState.text = when {
             st == Obd.State.OFF && Obd.savedAddress(this).isEmpty() -> "Nenhum adaptador escolhido"
@@ -271,8 +320,12 @@ class ObdActivity : Screen() {
 
     private fun chooseAdapter() {
         val bt = BluetoothAdapter.getDefaultAdapter()
-        if (bt == null) { toast("Esta central não tem Bluetooth disponível"); return }
-        if (!bt.isEnabled) { dialog("Bluetooth desligado", "Ligue o Bluetooth em Ajustes e tente de novo.", "Ok", false) { }; return }
+        if (bt == null) { Obd.note("Escolher adaptador: o Android não tem Bluetooth próprio nesta central"); reportDialog(); return }
+        if (!bt.isEnabled) {
+            // Não liga sozinho: nesta central o Bluetooth é do módulo de fábrica (chip XR829 + gocsdk).
+            Obd.note("Escolher adaptador: Bluetooth do Android parado (o Bluetooth desta central é o módulo de fábrica)")
+            reportDialog(); return
+        }
         if (picker?.isShowing == true) return
         val d = Dialog(this); d.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val box = Ui.col(this).apply { background = Ui.round(pal.panel, dp(20).toFloat(), dp(1), pal.line); setPadding(dp(24), dp(20), dp(24), dp(18)) }
@@ -402,12 +455,49 @@ class ObdActivity : Screen() {
 
     /** Mostra o relatório das tentativas, para fotografar e mandar quando algo não conecta. */
     private fun reportDialog() {
+        BtLink.connect(this)
+        Thread {
+            val env = environment()
+            runOnUiThread { if (!isFinishing) showReport(env) }
+        }.start()
+    }
+
+    /** Retrato do Bluetooth desta central: qual caminho de fábrica ela usa e o estado de cada lado. */
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun environment(): String {
+        val out = ArrayList<String>()
+        val base = try {
+            Class.forName("android.os.SystemProperties").getMethod("get", String::class.java, String::class.java)
+                .invoke(null, "ro.nwd.config.path", "/config") as String
+        } catch (_: Exception) { "/config" }
+        val mod = try {
+            java.io.File("$base/app/UartConfig.ini").readLines().firstOrNull { it.trim().startsWith("bt_module") }
+                ?.substringAfter('=')?.trim()
+        } catch (e: Exception) { "não li (${e.javaClass.simpleName})" }
+        out += "config de fábrica bt_module = ${mod ?: "ausente"}" + when (mod) {
+            "0" -> " → módulo Bluetooth separado (comandos AT#), fora do Android"
+            "1" -> " → Bluetooth do próprio Android"
+            else -> ""
+        }
+        val bt = BluetoothAdapter.getDefaultAdapter()
+        out += if (bt == null) "Android: sem Bluetooth" else try {
+            "Android: Bluetooth ${if (bt.isEnabled) "ligado" else "DESLIGADO"} · nome \"${bt.name}\" · " +
+                "pareados: ${bt.bondedDevices.orEmpty().joinToString { (it.name ?: "?") + " " + it.address }.ifEmpty { "nenhum" }}"
+        } catch (e: Exception) { "Android: erro ao ler (${e.message})" }
+        out += "permissão de localização: ${if (hasLocation()) "sim" else "NÃO"} · localização ${if (locationOn()) "ligada" else "desligada"}"
+        for (i in 0 until 20) { if (BtLink.isReady) break; android.os.SystemClock.sleep(100) }
+        out += BtLink.describe()
+        out += "adaptador salvo: ${Obd.savedName(this).ifEmpty { "nenhum" }} ${Obd.savedAddress(this)}"
+        return out.joinToString("\n")
+    }
+
+    private fun showReport(env: String) {
         val d = Dialog(this); d.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val box = Ui.col(this).apply { background = Ui.round(pal.panel, dp(20).toFloat(), dp(1), pal.line); setPadding(dp(24), dp(20), dp(24), dp(18)) }
         box.addView(Ui.text(this, "Relatório do OBD2", 20f, pal.text, Fonts.light))
         box.addView(Ui.text(this, "Tire uma foto desta tela se não conectar.", 13f, pal.muted), Ui.lp(MATCH, WRAP).apply { topMargin = dp(4) })
         val sc = ScrollView(this)
-        sc.addView(Ui.text(this, Obd.report(), 12f, pal.text).apply { setTextIsSelectable(true); typeface = android.graphics.Typeface.MONOSPACE }, FrameLayout.LayoutParams(MATCH, WRAP))
+        sc.addView(Ui.text(this, env + "\n\n" + Obd.report(), 12f, pal.text).apply { setTextIsSelectable(true); typeface = android.graphics.Typeface.MONOSPACE }, FrameLayout.LayoutParams(MATCH, WRAP))
         box.addView(sc, Ui.lp(MATCH, dp(320)).apply { topMargin = dp(10) })
         val acts = Ui.row(this, Gravity.END or Gravity.CENTER_VERTICAL)
         acts.addView(chip("Fechar", true) { d.dismiss() })
