@@ -188,6 +188,9 @@ object Obd {
             if (opened) {
                 if (init()) {
                     note("Adaptador respondeu · carro: ${protoName(protocol)}")
+                    // bateria em repouso: lida logo ao ligar, antes da partida (motor parado)
+                    readVolts(); readPid(0x0C)
+                    BatteryWatch.restReading(app, volts, rpm)
                     wait = 4000L; misses = 0
                     setStatus(State.ON, "Conectado · ${protoName(protocol)} · $transport")
                     poll()
@@ -200,9 +203,12 @@ object Obd {
             if (!opened) {
                 // se não pareou, a próxima tentativa usa a próxima senha de fábrica
                 if (dev != null && dev.bondState != BluetoothDevice.BOND_BONDED) pinTry++
-                if (++misses >= 4) {
+                // pelo módulo de fábrica: 2 tentativas e para (o adaptador costuma ficar fora da tomada; não fica
+                // trocando a senha do módulo nem ocupando o Bluetooth à toa). Tocar em Conectar tenta de novo.
+                if (++misses >= (if (dev == null) 2 else 4)) {
                     wanted = false
-                    setStatus(State.OFF, "Adaptador não respondeu. Confira se o celular está DESCONECTADO dele (Car Scanner > Desconectar): ele só aceita um aparelho por vez.")
+                    setStatus(State.OFF, if (dev == null) "Adaptador não encontrado. Está plugado na tomada OBD2? Toque em Conectar para tentar de novo."
+                        else "Adaptador não respondeu. Confira se o celular está DESCONECTADO dele (Car Scanner > Desconectar): ele só aceita um aparelho por vez.")
                     break
                 }
             }

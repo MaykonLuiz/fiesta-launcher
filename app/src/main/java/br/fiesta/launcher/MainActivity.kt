@@ -101,6 +101,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (forwardToFactory(intent)) { finish(); return }
+        createdAt = android.os.SystemClock.uptimeMillis()
         prefs = Prefs(this)
         Foreground.register(application)
         photoStamp = Photo.signature(this, prefs)
@@ -119,6 +120,36 @@ class MainActivity : Activity() {
         Clock.check(this)
     }
 
+    // ------------------------------------------------------------------ aviso de bateria (OBD2)
+    private val batteryListener: () -> Unit = { showBatteryAlert() }
+    private var batteryDialog: android.app.Dialog? = null
+    private var createdAt = 0L
+
+    /** Bateria fraca com o motor parado: lembra de tirar o adaptador OBD2 se o carro for ficar parado. */
+    private fun showBatteryAlert() {
+        val msg = BatteryWatch.alert ?: return
+        if (batteryDialog?.isShowing == true || isFinishing) return
+        // espera a abertura terminar
+        val since = android.os.SystemClock.uptimeMillis() - createdAt
+        if (since < 14_000) { h.postDelayed({ showBatteryAlert() }, 14_000 - since); return }
+        val d = android.app.Dialog(this); d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val box = Ui.col(this).apply { background = Ui.round(pal.panel, dp(20).toFloat(), dp(1), 0xFFF5A524.toInt()); setPadding(dp(26), dp(22), dp(26), dp(20)) }
+        box.addView(Ui.text(this, "Bateria", 22f, 0xFFF5A524.toInt(), Fonts.light))
+        box.addView(Ui.text(this, msg, 15f, pal.text).apply { setLineSpacing(0f, 1.25f) }, Ui.lp(MATCH, WRAP).apply { topMargin = dp(8) })
+        box.addView(Ui.text(this, BatteryWatch.summary(this), 12f, pal.muted), Ui.lp(MATCH, WRAP).apply { topMargin = dp(10) })
+        val ok = Ui.text(this, "Entendi", 15f, 0xFFFFFFFF.toInt(), Fonts.medium).apply {
+            gravity = Gravity.CENTER; background = Ui.round(pal.accent, dp(999).toFloat()); setPadding(dp(22), dp(10), dp(22), dp(10))
+            setOnClickListener { BatteryWatch.dismiss(); d.dismiss() }
+        }
+        val row = Ui.row(this, Gravity.END); row.addView(ok)
+        box.addView(row, Ui.lp(MATCH, WRAP).apply { topMargin = dp(16) })
+        d.setContentView(box, android.widget.LinearLayout.LayoutParams(dp(520), WRAP))
+        d.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
+        d.setOnDismissListener { BatteryWatch.dismiss() }
+        batteryDialog = d
+        d.show()
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         // com outro app na frente e pouca memória: solta as imagens e desenhos guardados (são refeitos quando voltar)
@@ -130,6 +161,7 @@ class MainActivity : Activity() {
         immersive()
         val fresh = Palette.current(this)
         if (fresh != pal || Photo.signature(this, prefs) != photoStamp) { recreate(); return }
+        BatteryWatch.listen(batteryListener); showBatteryAlert()
         NowPlaying.listen(musicListener); NowPlaying.ask(this)
         MediaWatch.start(this); MediaWatch.listen(musicListener); renderMusic()
         RadioLink.listen(radioListener); RadioLink.connect(this); renderRadio()

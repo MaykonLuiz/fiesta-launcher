@@ -10,6 +10,20 @@ def poly(pts):
 
     m=np.zeros((H,W),np.uint8); cv2.fillPoly(m,[np.array(pts,np.int32)],255); return (m>0)&(carm>0)
 
+def tire(c,ax,ang,left):
+    # pneu visto de 3/4: a face (elipse) mais a banda de rodagem até a linha mais à esquerda do desenho
+    m=np.zeros((H,W),np.uint8)
+    cv2.ellipse(m,c,ax,ang,0,360,255,-1); cv2.fillPoly(m,[np.array(left,np.int32)],255)
+    cs,_=cv2.findContours(m,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+    h=cv2.convexHull(np.vstack(cs)); m[:]=0; cv2.fillPoly(m,[h],255)
+    return (m>0)&(carm>0)
+def cyl(c,ax,ang,dx,dy):
+    # pneu visto de 3/4: a face e a banda de rodagem (a face deslocada) unidas pelo contorno
+    m=np.zeros((H,W),np.uint8)
+    cv2.ellipse(m,c,ax,ang,0,360,255,-1); cv2.ellipse(m,(c[0]+dx,c[1]+dy),ax,ang,0,360,255,-1)
+    cs,_=cv2.findContours(m,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+    h=cv2.convexHull(np.vstack(cs)); m[:]=0; cv2.fillPoly(m,[h],255)
+    return (m>0)&(carm>0)
 def ell(c,ax,ang):
 
     m=np.zeros((H,W),np.uint8); cv2.ellipse(m,c,ax,ang,0,360,255,-1); return (m>0)&(carm>0)
@@ -37,9 +51,9 @@ R={
 
  'refl':poly([(470,1135),(560,1160),(585,1175),(575,1185),(500,1170),(465,1150)]),
 
- 'tire_r':ell((1135,1062),(158,207),12),'rim_r':ell((1160,1080),(98,143),14),
+ 'tire_r':tire((1135,1062),(158,207),12,[(1060,880),(1020,950),(990,1030),(978,1093),(930,1140),(925,1200),(950,1255),(1000,1283),(1100,1285)]),'rim_r':ell((1160,1080),(98,143),14),
 
- 'tire_f':ell((1915,625),(80,150),10),'rim_f':ell((1928,641),(42,96),10),
+ 'tire_f':tire((1915,625),(80,150),10,[(1870,520),(1830,575),(1790,640),(1765,700),(1780,745),(1830,780),(1890,785)]),'rim_f':ell((1928,641),(42,96),10),
 
 }
 

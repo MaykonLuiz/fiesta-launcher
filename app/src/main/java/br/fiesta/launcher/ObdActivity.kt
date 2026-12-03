@@ -36,6 +36,7 @@ class ObdActivity : Screen() {
     private lateinit var btnBt: TextView
     private lateinit var tvMil: TextView
     private lateinit var tvMilSub: TextView
+    private lateinit var tvBat: TextView
     private lateinit var codeList: LinearLayout
     private val tiles = LinkedHashMap<String, TextView>()
     private var codes: Obd.Codes? = null
@@ -91,6 +92,8 @@ class ObdActivity : Screen() {
         right.addView(tvMil, Ui.lp(WRAP, WRAP).apply { topMargin = dp(6) })
         tvMilSub = Ui.text(this, "", 12f, pal.muted)
         right.addView(tvMilSub, Ui.lp(MATCH, WRAP).apply { topMargin = dp(2) })
+        tvBat = Ui.text(this, "", 12f, pal.muted)
+        right.addView(tvBat, Ui.lp(MATCH, WRAP).apply { topMargin = dp(2) })
         val acts = Ui.row(this)
         acts.addView(chip("Ler códigos", true) { readCodes() }, Ui.lp(0, WRAP, 1f).apply { rightMargin = dp(6) })
         acts.addView(chip("Histórico") { history() }, Ui.lp(0, WRAP, 1f).apply { rightMargin = dp(6) })
@@ -171,6 +174,7 @@ class ObdActivity : Screen() {
 
     private fun render() {
         renderBt()
+        tvBat.text = BatteryWatch.summary(this)
         val st = Obd.state
         tvState.text = when {
             st == Obd.State.OFF && Obd.savedAddress(this).isEmpty() -> "Nenhum adaptador escolhido"
