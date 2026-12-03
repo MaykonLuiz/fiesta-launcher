@@ -97,11 +97,34 @@ object Obd {
         if (a.isNotEmpty() && state == State.OFF) connect(c, a)
     }
 
+    /**
+     * true quando o OBD2 vai pelo módulo de fábrica (GocSpp): nesta central o Bluetooth do Android fica parado
+     * e o chip é do módulo. Fora dela (Bluetooth do Android ligado) segue o caminho normal do Android.
+     */
+    @SuppressLint("MissingPermission")
+    fun useModule(): Boolean {
+        val bt = BluetoothAdapter.getDefaultAdapter()
+        return (bt == null || !bt.isEnabled) && GocSpp.available()
+    }
+
+    /** Conectar pelo módulo de fábrica, com o endereço e o nome vindos da busca do módulo. */
+    fun connectModule(c: Context, address: String, name: String) {
+        app = c.applicationContext
+        val a = GocSpp.moduleAddress(address)
+        deviceName = name.ifEmpty { a }
+        prefs(c).edit().putString("addr", a).putString("name", deviceName).putBoolean("module", true).apply()
+        target = a
+        wanted = true
+        if (worker?.isAlive == true) return
+        worker = Thread({ run(null) }, "obd").apply { isDaemon = true; start() }
+    }
+
     @SuppressLint("MissingPermission")
     fun connect(c: Context, address: String) {
         app = c.applicationContext
+        if (useModule()) { connectModule(c, address, savedName(c)); return }
         val bt = BluetoothAdapter.getDefaultAdapter()
-        if (bt == null || !bt.isEnabled) { note("Bluetooth do Android desligado ou ausente"); setStatus(State.OFF, "Bluetooth da central desligado"); return }
+        if (bt == null || !bt.isEnabled) { note("Bluetooth do Android desligado ou ausente e sem módulo de fábrica"); setStatus(State.OFF, "Bluetooth da central desligado"); return }
         val dev = try { bt.getRemoteDevice(address) } catch (_: Exception) { setStatus(State.OFF, "Endereço inválido"); return }
         deviceName = (try { dev.name } catch (_: Exception) { null }) ?: address
         prefs(c).edit().putString("addr", address).putString("name", deviceName).apply()
@@ -155,12 +178,12 @@ object Obd {
      */
     @Volatile var fast = false
 
-    private fun run(dev: BluetoothDevice) {
+    private fun run(dev: BluetoothDevice?) {
         var wait = 4000L
         var misses = 0
         while (wanted) {
             setStatus(State.CONNECTING, "Conectando em $deviceName…")
-            val opened = open(dev)
+            val opened = if (dev == null) openModule(target) else open(dev)
             var carSilent = false
             if (opened) {
                 if (init()) {
@@ -176,7 +199,7 @@ object Obd {
             // Não fica tentando para sempre: cada tentativa ocupa o Bluetooth e atrapalha o Android Auto sem fio.
             if (!opened) {
                 // se não pareou, a próxima tentativa usa a próxima senha de fábrica
-                if (dev.bondState != BluetoothDevice.BOND_BONDED) pinTry++
+                if (dev != null && dev.bondState != BluetoothDevice.BOND_BONDED) pinTry++
                 if (++misses >= 4) {
                     wanted = false
                     setStatus(State.OFF, "Adaptador não respondeu. Confira se o celular está DESCONECTADO dele (Car Scanner > Desconectar): ele só aceita um aparelho por vez.")
@@ -203,6 +226,25 @@ object Obd {
         // tipo desconhecido ou duplo: tenta BLE também
         if (!ble && wanted && openBle(dev)) { prefs(app).edit().putBoolean("ble", true).apply(); return true }
         return false
+    }
+
+    /**
+     * Abre pelo módulo de fábrica. Os adaptadores ELM327 usam a senha 1234 e o módulo usa a dele (0000):
+     * só durante a tentativa a senha do módulo vira 1234 e depois volta à original (celulares já pareados não mudam).
+     */
+    private fun openModule(addr: String): Boolean {
+        if (!wanted) return false
+        BtLink.connect(app)
+        for (i in 0 until 30) { if (BtLink.isReady) break; SystemClock.sleep(100) }
+        val old = BtLink.pinCode()
+        val swap = old != null && old != "1234"
+        if (swap) { BtLink.setPinCode("1234"); note("Senha do módulo trocada para 1234 durante a conexão (era $old)") }
+        val l = try { GocSpp.open(addr, alreadyConnected = BtLink.sppConnected()) { note(it) } } finally {
+            if (swap) { BtLink.setPinCode(old!!); note("Senha do módulo devolvida para $old") }
+        } ?: return false
+        synchronized(io) { socket = l; input = l.input; output = l.output }
+        transport = "módulo de fábrica"
+        return true
     }
 
     private fun openBle(dev: BluetoothDevice): Boolean {

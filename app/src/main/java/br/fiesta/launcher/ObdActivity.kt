@@ -197,7 +197,13 @@ class ObdActivity : Screen() {
         else {
             tvMil.text = if (Obd.mil) "Acesa" else "Apagada"
             tvMil.setTextColor(if (Obd.mil) 0xFFF5A524.toInt() else pal.text)
-            tvMilSub.text = if (Obd.dtcCount > 0) "O carro informa ${Obd.dtcCount} código(s) guardado(s). Toque em Ler códigos." else "Nenhum código guardado informado pelo carro."
+            val n = maxOf(Obd.dtcCount, codes?.stored?.size ?: 0)
+            tvMilSub.text = when {
+                codes != null && n > 0 -> "O carro tem $n código(s) guardado(s), listados abaixo."
+                n > 0 -> "O carro informa $n código(s) guardado(s). Toque em Ler códigos."
+                Obd.mil -> "A luz está acesa. Toque em Ler códigos para ver o motivo."
+                else -> "Nenhum código guardado informado pelo carro."
+            }
         }
         if (codes == null && !reading) {
             codeList.removeAllViews()
@@ -318,7 +324,94 @@ class ObdActivity : Screen() {
         }
     }
 
+    // ------------------------------------------------------------------ escolha pelo módulo de fábrica
+    private val moduleFound = LinkedHashMap<String, String>()     // endereço -> nome
+    private var moduleList: LinearLayout? = null
+    private var moduleLine: TextView? = null
+    private val moduleReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                "com.bt.ACTION_BT_DEVICE_FOUND" -> {
+                    val a = i.getStringExtra("extra_bt_device_address")?.let { GocSpp.moduleAddress(it) } ?: return
+                    val n = i.getStringExtra("extra_bt_device_name").orEmpty()
+                    if (moduleFound.put(a, n.ifEmpty { a }) == null) Obd.note("Busca do módulo achou: ${n.ifEmpty { "(sem nome)" }}")
+                    fillModule()
+                }
+                "com.bt.ACTION_BT_DISCOVER_FINISH" -> { moduleLine?.text = "Busca terminou · ${moduleFound.size} aparelho(s)"; fillModule(false) }
+            }
+        }
+    }
+
+    /**
+     * Nesta central o Bluetooth do Android fica parado: a busca e a conexão vão pelo módulo de fábrica,
+     * do mesmo jeito que Ferramentas > Parear OBD, e os dados pelo canal SPP dele (GocSpp).
+     */
+    private fun chooseModule() {
+        val d = Dialog(this); d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val box = Ui.col(this).apply { background = Ui.round(pal.panel, dp(20).toFloat(), dp(1), pal.line); setPadding(dp(24), dp(20), dp(24), dp(18)) }
+        box.addView(Ui.text(this, "Escolher o adaptador OBD2", 20f, pal.text, Fonts.light))
+        box.addView(Ui.text(this, "Ignição ligada e adaptador encaixado. A busca usa o Bluetooth de fábrica da central; " +
+            "toque no adaptador (OBDII) quando ele aparecer. A senha 1234 é usada sozinha só durante a conexão.", 13f, pal.muted),
+            Ui.lp(MATCH, WRAP).apply { topMargin = dp(6) })
+        moduleLine = Ui.text(this, "Procurando…", 13f, pal.accent, Fonts.medium)
+        box.addView(moduleLine, Ui.lp(MATCH, WRAP).apply { topMargin = dp(8) })
+        val sc = ScrollView(this)
+        moduleList = Ui.col(this)
+        sc.addView(moduleList, FrameLayout.LayoutParams(MATCH, WRAP))
+        box.addView(sc, Ui.lp(MATCH, dp(260)).apply { topMargin = dp(10) })
+        val acts = Ui.row(this, Gravity.END or Gravity.CENTER_VERTICAL)
+        acts.addView(chip("Fechar") { d.dismiss() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(10) })
+        acts.addView(chip("Relatório") { reportDialog() }, Ui.lp(WRAP, WRAP).apply { rightMargin = dp(10) })
+        acts.addView(chip("Procurar de novo", true) { searchModule() })
+        box.addView(acts, Ui.lp(MATCH, WRAP).apply { topMargin = dp(12) })
+        d.setContentView(box, LinearLayout.LayoutParams(dp(560), WRAP))
+        d.window?.setBackgroundDrawable(ColorDrawable(0))
+        registerReceiver(moduleReceiver, IntentFilter().apply { addAction("com.bt.ACTION_BT_DEVICE_FOUND"); addAction("com.bt.ACTION_BT_DISCOVER_FINISH") })
+        d.setOnDismissListener { try { unregisterReceiver(moduleReceiver) } catch (_: Exception) { }; BtLink.stopSearch(); moduleList = null }
+        d.show()
+        picker = d
+        // o salvo aparece logo, sem esperar a busca
+        Obd.savedAddress(this).takeIf { it.isNotEmpty() }?.let { moduleFound.putIfAbsent(GocSpp.moduleAddress(it), Obd.savedName(this).ifEmpty { it }) }
+        fillModule()
+        searchModule()
+    }
+
+    private fun searchModule() {
+        BtLink.connect(this)
+        moduleLine?.text = "Procurando… (leva uns 15 segundos)"
+        window.decorView.postDelayed({
+            if (BtLink.isReady) { BtLink.startSearch(); Obd.note("Busca pelo módulo de fábrica iniciada") }
+            else { moduleLine?.text = "O Bluetooth de fábrica não respondeu. Tente de novo."; Obd.note("Módulo de fábrica não ligou para a busca") }
+        }, if (BtLink.isReady) 0L else 800L)
+    }
+
+    private fun fillModule(searching: Boolean = true) {
+        val list = moduleList ?: return
+        list.removeAllViews()
+        if (moduleFound.isEmpty()) list.addView(Ui.text(this, if (searching) "Procurando… nada ainda." else
+            "Nada encontrado. Confira: ignição ligada e luz do adaptador acesa.", 13f, pal.muted).apply { setPadding(0, dp(6), 0, dp(6)) })
+        val sorted = moduleFound.entries.sortedByDescending { it.value.uppercase().let { n -> n.startsWith("OBD") || n.contains("ELM") || n.startsWith("V-LINK") } }
+        for ((a, n) in sorted) {
+            val obd = n.uppercase().let { it.contains("OBD") || it.contains("ELM") || it.contains("LINK") }
+            val r = Ui.row(this).apply { setPadding(dp(4), dp(10), dp(4), dp(10)) }
+            r.addView(IconView(this, if (obd) "car" else "bt", if (obd) pal.accent else pal.muted), Ui.lp(dp(22), dp(22)).apply { rightMargin = dp(12) })
+            val t = Ui.col(this)
+            t.addView(Ui.text(this, n, 15f, pal.text))
+            t.addView(Ui.text(this, if (obd) "Parece um OBD2 · toque para usar" else "Toque para usar", 11f, pal.muted))
+            r.addView(t, Ui.lp(0, WRAP, 1f))
+            r.setOnClickListener {
+                picker?.dismiss()
+                Obd.disconnect()
+                Obd.connectModule(this, a, n)
+                toast("Conectando em $n")
+            }
+            Ui.press(r, 0.98f)
+            list.addView(r)
+        }
+    }
+
     private fun chooseAdapter() {
+        if (Obd.useModule()) { if (picker?.isShowing != true) chooseModule(); return }
         val bt = BluetoothAdapter.getDefaultAdapter()
         if (bt == null) { Obd.note("Escolher adaptador: o Android não tem Bluetooth próprio nesta central"); reportDialog(); return }
         if (!bt.isEnabled) {

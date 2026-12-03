@@ -253,6 +253,11 @@ object BtLink {
         return "módulo de fábrica: nome \"${str(10)}\" · senha ${str(12)} · ligado ${yes(3)} · celular conectado ${yes(35)} · SPP ${yes(50)}"
     }
 
+    /** Senha do módulo (código 12) e troca da senha (código 11). Chamar fora da tela principal. */
+    fun pinCode(): String? { var v: String? = null; transact(remote, DESC, 12, read = { v = it.readString() }); return v }
+    fun sppConnected(): Boolean { var v = false; transact(remote, DESC, 50, read = { v = it.readInt() != 0 }); return v }
+    fun setPinCode(pin: String) { transact(remote, DESC, 11, write = { it.writeString(pin) }) }
+
     /** Busca de aparelhos feita pelo próprio módulo (resultados chegam em com.bt.ACTION_BT_DEVICE_FOUND). */
     fun startSearch() = run(7)
     fun stopSearch() = run(8)
